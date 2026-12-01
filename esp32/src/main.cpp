@@ -66,6 +66,13 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 #else
 #define EPAPER_SMALL GxEPD_WHITE
 #endif
+// The low battery screen's background: the panel's red on Spectra 6, black
+// on black and white (issue #446).
+#if defined(TARGET_WAVESHARE_PHOTOPAINTER_73E6)
+#define EPAPER_ALERT GxEPD_RED
+#else
+#define EPAPER_ALERT GxEPD_BLACK
+#endif
 #endif
 #if defined(WIGNET_HAS_IMU)
 #include "orientation_hal.h"
@@ -1219,11 +1226,59 @@ ImageRequestResult fetchWignetRepresentation(const String &url,
   return ImageRequestResult::HttpError;
 }
 
+#if defined(WIGNET_LOW_BATTERY_SCREEN)
+// ============ Low battery (issue #446) ============
+// An e-paper panel keeps its last image when the battery dies. At 4 % the
+// board draws "Low battery" once, in place of the platform's page, and leaves
+// it there: the image on a dead Wignet then says what happened. It keeps
+// asking /schedule, which reports the level to the platform and its agents,
+// but fetches no page over the screen. Plugged in, or back above 10 % (the
+// gauge rebounds a little at rest), the next sync shows the page again.
+constexpr int LOW_BATTERY_PERCENT = 4;
+constexpr int LOW_BATTERY_CLEAR_PERCENT = 10;
+RTC_DATA_ATTR bool rtcLowBatteryShown = false;
+
+void displayLowBatteryScreen();
+
+// 1 low, 0 not, -1 unknown (no reading, or the codec has the I2C bus).
+static int lowBatteryState() {
+#if defined(WIGNET_HAS_AUDIO)
+  if (AudioHAL::isPlaying()) return -1;
+#endif
+  if (!PowerHAL::available()) return -1;
+  const PowerHAL::Report power = PowerHAL::read();
+  if (!power.valid || power.batteryPercent < 0) return -1;
+  if (power.external) return 0;
+  if (power.batteryPercent <= LOW_BATTERY_PERCENT) return 1;
+  if (rtcLowBatteryShown && power.batteryPercent < LOW_BATTERY_CLEAR_PERCENT) return 1;
+  return 0;
+}
+#endif
+
 bool fetchWignetImage() {
   if (WiFi.status() != WL_CONNECTED) {
     lastFetchStatus = "WiFi disconnected";
     return false;
   }
+#if defined(WIGNET_LOW_BATTERY_SCREEN)
+  const int lowBattery = lowBatteryState();
+  if (lowBattery == 1) {
+    if (!rtcLowBatteryShown) {
+      Serial.println("[Power] Battery low; showing the low battery screen");
+      displayLowBatteryScreen();
+      rtcLowBatteryShown = true;
+    }
+    lastFetchStatus = "Low battery screen";
+    return true; // /schedule follows and reports the level; no page over it
+  }
+  if (lowBattery == 0 && rtcLowBatteryShown) {
+    Serial.println("[Power] Battery no longer low; fetching the page again");
+    rtcLowBatteryShown = false;
+    // The panel shows the screen, not the cached page: fetch it whole.
+    etagValidThisBoot = false;
+    memset(rtcLastEtag, 0, sizeof(rtcLastEtag));
+  }
+#endif
 
   String mac = WiFi.macAddress();
   const String query = String("?mac=") + mac +
@@ -2028,6 +2083,52 @@ void displayStartupScreen(String mac, String ip) {
 #endif
 }
 
+#if defined(WIGNET_LOW_BATTERY_SCREEN)
+// "Low battery": MDI's battery-alert (Apache-2.0, mdi 7.4.47), drawn from its
+// 24-unit grid at k px per unit (k = 1 is pixel for pixel MDI's 24 px icon),
+// and the words under it in bold, flush left at the margin, the pair centred
+// vertically. White on the panel's red on Spectra 6, on black elsewhere. One
+// full refresh, at the panel's default rotation like the start screens.
+void displayLowBatteryScreen() {
+  display.setRotation(getDefaultDisplayRotation());
+  display.setFullWindow();
+  display.firstPage();
+
+  const int w = display.width(), h = display.height();
+  const int u = max(2, min(w, h) / 64);  // 7 px on 800x480
+  const int margin = 4 * u;
+  const int k = max(1, min(w, h) / 160); // 3 on 480 px: a 72 px icon
+  const GFXfont *bold = h >= 480 ? &FreeSansBold24pt7b
+                        : h >= 240 ? &FreeSansBold12pt7b : &FreeSansBold9pt7b;
+  const char *words = "Low battery";
+  int16_t bx, by;
+  uint16_t bw, bh;
+  display.setFont(bold);
+  display.setTextSize(1);
+  display.getTextBounds("L", 0, 0, &bx, &by, &bw, &bh);
+  const int cap = bh;
+  const int iconH = 20 * k;              // units 2 to 22: terminal to base
+  const int top = (h - (iconH + 5 * u + cap)) / 2;
+  const int ox = margin - 6 * k, oy = top - 2 * k; // the grid's origin
+
+  do {
+    display.fillScreen(EPAPER_ALERT);
+    display.fillRoundRect(ox + 6 * k, oy + 4 * k, 12 * k, 18 * k, k > 1 ? k - 1 : 0, GxEPD_WHITE);
+    display.fillRect(ox + 9 * k, oy + 2 * k, 6 * k, 2 * k, GxEPD_WHITE);   // terminal
+    display.fillRect(ox + 11 * k, oy + 8 * k, 2 * k, 6 * k, EPAPER_ALERT); // "!"
+    display.fillRect(ox + 11 * k, oy + 16 * k, 2 * k, 2 * k, EPAPER_ALERT);
+    display.setFont(bold);
+    display.setTextColor(GxEPD_WHITE);
+    display.setCursor(margin, top + iconH + 5 * u + cap);
+    display.print(words);
+    display.setFont(nullptr);
+  } while (display.nextPage());
+#if defined(WIGNET_PACED_PLAYER)
+  notePanelRefresh();
+#endif
+}
+#endif
+
 void clearStoredWiFiOnceForBuild() {
 #if defined(ESP8266)
   Serial.println("[WiFi] One-shot WiFi reset build flag is ESP32-only");
@@ -2210,6 +2311,9 @@ void handleWiFiReset() {
 #if defined(WIGNET_PACED_PLAYER)
 // A paced scene's page, drawn from flash as /pic is (PacedPlayer::Hooks).
 static bool pacedDraw(Stream &file, int length) {
+#if defined(WIGNET_LOW_BATTERY_SCREEN)
+  if (rtcLowBatteryShown) return false; // the low battery screen stays
+#endif
   DecodedImageInfo info;
   panelBusyLongestMs = 0;
 #if defined(TARGET_WAVESHARE_PHOTOPAINTER_73E6)

@@ -159,6 +159,7 @@ consistent across boards rather than inventing a new one per target.
 | Wi-Fi setup | No known network in range | `lcdProvisioningScreen`: header, "Connect to the Wi-Fi network", the network name in bold, MAC at the bottom; each sentence on one line when it fits (the AMOLED) | `displayProvisioningScreen`: the LCD's text scaled to the panel (FreeSans 24 pt on 480 px, 12 pt on 240, 9 pt below), each sentence on one line when it fits |
 | Startup | Wi-Fi joined, before the first page | `lcdStartupScreen`: "Wi-Fi OK", MAC and IP | `displayStartupScreen`: the mark centred, MAC and IP in small print at the bottom left |
 | Welcome | The device has no content yet | `lcdWelcomeScreen` (`welcome_local1`): QR code and address | The platform's page, through `/pic` |
+| Low battery | On battery at 4 % or less, on a board that measures its charge (`WIGNET_LOW_BATTERY_SCREEN`, the PhotoPainter; issue #446) | None: an LCD goes dark when the battery dies | `displayLowBatteryScreen`: MDI's `battery-alert` from its 24-unit grid (k px per unit, 3 on 480 px) and "Low battery" in bold, flush left; white on red on Spectra 6, on black elsewhere. Drawn once; no page over it until plugged in or back to 10 % |
 
 The HDMI client has its own splash (`raspberry-tv/`, `wignet_tv.py` `splash`):
 the mark beside the word Wignet in the site's paper/ink/coral palette.
@@ -190,6 +191,9 @@ Rules for these screens:
   AMOLED 1.8" (60 px), 0 on a square panel.
 - **Drawn at the panel's default rotation** (`getDefaultDisplayRotation`);
   the owner's orientation only reaches the platform's pages.
+- **Low battery is the exception to light on black:** red on Spectra 6, so a dead
+  Wignet reads as one from across the room. It asks for an action, so it
+  carries no mark.
 - **E-paper: one full refresh per screen,** and no screen of its own before
   Wi-Fi: each refresh blanks the panel for seconds.
 
