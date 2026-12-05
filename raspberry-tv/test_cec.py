@@ -29,7 +29,23 @@ class CECTests(unittest.TestCase):
 
         self.assertEqual(commands[0][-3:], ["--playback", "--osd-name", "Wignet"])
         self.assertEqual(commands[1][-3:], ["--to", "0", "--image-view-on"])
-        self.assertEqual(commands[2][-4:], ["--to", "0", "--active-source", "phys-addr=1.0.0.0"])
+        self.assertEqual(commands[2][-4:], ["--to", "15", "--active-source", "phys-addr=1.0.0.0"])
+
+    def test_active_source_names_the_input_the_pi_is_plugged_into(self):
+        commands = []
+
+        def runner(command, **_):
+            commands.append(command)
+            result = Result()
+            result.stdout = "\tPhysical Address           : 3.0.0.0\n"
+            return result
+
+        with patch.object(cec.Path, "exists", return_value=True), \
+             patch.object(cec.Path, "is_file", return_value=True):
+            self.assertTrue(cec.CEC(True, "/dev/cec0", runner).wake_tv())
+        self.assertEqual(commands[2][-2:], ["--active-source", "phys-addr=3.0.0.0"])
+        self.assertEqual(cec.physical_address("Physical Address : f.f.f.f"), "1.0.0.0")
+        self.assertEqual(cec.physical_address("Physical Address : 15.15.15.15"), "1.0.0.0")
 
     def test_standby_sends_standby_to_the_tv_without_powering_down_the_pi(self):
         commands = []

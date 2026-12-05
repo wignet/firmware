@@ -347,7 +347,8 @@ class BatteryMonitor:
             if self.asleep or now < self.awake_until:   # woken meanwhile
                 return
             self.asleep = True
-        LOG.info("on battery, TV off: HDMI off, CPU powersave")
+        LOG.info("on battery, TV off: %s", "HDMI off, CPU powersave" if self.screen.blank
+                 else "CPU powersave (HDMI kept on for CEC)")
         self.screen.sleep()
 
     def _tv_is_on(self, now):

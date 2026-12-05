@@ -21,6 +21,20 @@ CEC_CTL = "/usr/bin/cec-ctl"
 DEFAULT_DEVICE = "/dev/cec0"
 
 
+_PHYSICAL = re.compile(r"Physical Address\s*:\s*(\d+\.\d+\.\d+\.\d+)")
+
+
+def physical_address(status):
+    """The Pi's HDMI physical address in cec-ctl's adapter status, else 1.0.0.0.
+
+    The TV assigns it from the input the Pi is plugged into; 15.15.15.15
+    (f.f.f.f) means none yet."""
+    match = _PHYSICAL.search(status or "")
+    if match and match.group(1) != "15.15.15.15":
+        return match.group(1)
+    return "1.0.0.0"
+
+
 class CEC:
     """Control a CEC-capable television without making it a client dependency."""
 
@@ -58,19 +72,24 @@ class CEC:
 
         configure = [CEC_CTL, "--device", self.device, "--playback", "--osd-name", "Wignet"]
         image_view_on = [CEC_CTL, "--device", self.device, "--to", "0", "--image-view-on"]
-        # cec-ctl requires the physical address as the Active Source operand.
-        # Raspberry Pi's HDMI connector reports 1.0.0.0 on the supported setup.
-        active_source = [CEC_CTL, "--device", self.device, "--to", "0",
-                         "--active-source", "phys-addr=1.0.0.0"]
         try:
             # Configure a playback logical address before transmitting.  The
             # wake itself must be the first CEC message sent to the TV.
-            for command in (configure, image_view_on, active_source):
+            commands = [configure, image_view_on, None]
+            for index, command in enumerate(commands):
+                if command is None:
+                    # Active Source names the HDMI input the Pi is on: the
+                    # physical address the TV gave it (3.0.0.0 on HDMI 3),
+                    # broadcast as CEC requires.  1.0.0.0 if none was read.
+                    command = [CEC_CTL, "--device", self.device, "--to", "15",
+                               "--active-source", f"phys-addr={physical}"]
                 result = self.runner(command, check=False, capture_output=True, text=True, timeout=10)
                 if result.returncode:
                     detail = (result.stderr or result.stdout).strip()
                     LOG.warning("CEC command failed (%s): %s", " ".join(command[2:]), detail)
                     return False
+                if index == 0:
+                    physical = physical_address(result.stdout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             LOG.warning("CEC wake failed: %s", exc)
             return False

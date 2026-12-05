@@ -51,6 +51,8 @@ class FakeCEC:
 
 
 class FakeScreen:
+    blank = "fb0"
+
     def __init__(self):
         self.calls = []
 
