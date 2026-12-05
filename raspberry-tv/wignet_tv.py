@@ -617,7 +617,7 @@ def main(argv=None):
     # being displayed.
     cec = None
     try:
-        cec = CEC.from_environment()
+        cec = CEC.from_environment(state_dir)
     except ValueError as exc:
         print(f"CEC disabled ({exc})", file=sys.stderr)
         cec = CEC(False)

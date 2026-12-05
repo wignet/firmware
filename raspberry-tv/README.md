@@ -29,7 +29,13 @@ event in response headers so the Pi can coordinate the TV's CEC wake.
 After Wi-Fi onboarding, the graphical client shows a local Wignet splash
 while DNS, TLS and the first download complete. It then sends HDMI-CEC
 `Image View On` followed by `Active Source`, so a compatible television wakes
-from standby and selects the Wignet input.  CEC is enabled by default and can
+from standby and selects the Wignet input. That input is the physical address
+the TV gave the Pi (`3.0.0.0` on HDMI 3), read at each wake and kept in
+`/data/wignet-tv/cec.json` until another is read: a TV that hides it still
+gets the right one (`1.0.0.0` only before any was read). Once the TV answers
+`on`, Active Source is sent again (`TV on: HDMI input 3.0.0.0 selected
+again`), because a TV still starting often drops the first one and stays on
+its previous input.  CEC is enabled by default and can
 be disabled with `WIGNET_CEC=off` in `/etc/wignet-tv.conf`; it is always a
 best-effort action, so a non-CEC monitor still displays normally.
 For a planned display event, the Pi keeps the event image ready and sends the
