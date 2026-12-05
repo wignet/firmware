@@ -242,6 +242,11 @@ on I2C (`/dev/i2c-1`, 0x43) at startup (`WIGNET_UPS=off` ignores it).
 - **CEC:** if the INA219 stops answering, the TV's CEC power state stands in
   (on: its USB port is live, `pwr=ext`). Without a HAT, `pwr=ext` as before:
   a TV in standby does not mean a battery.
+- **A HAT whose INA219 cannot be reached** (its SDA/SCL pogo pins not
+  touching, the Pi out of reach behind the TV): put `WIGNET_UPS=cec` in
+  `/data/wignet-tv/wignet-tv.conf` (kept across updates, read after
+  `/etc/wignet-tv.conf`). CEC alone then tells USB from battery, asked every
+  10 s: `pwr=bat` with no level, and the same low power.
 - **Low power:** a Pi Zero has no deep sleep, and this HAT cannot switch it
   off and on again at a set time. On battery, with the TV off (CEC asked at
   most once a minute) and nothing woken by the Pi, HDMI is turned off (DPMS,

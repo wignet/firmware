@@ -124,14 +124,29 @@ class BatteryTest(unittest.TestCase):
         self.assertEqual(report.query(), {"pwr": "ext", "bat": 100, "mv": 4180, "chg": "0"})
 
     def test_cec_stands_in_when_the_hat_stops_answering(self):
-        cec = FakeCEC("on")
-        battery = Battery(FakeINA(OSError("nack")), cec)
+        cec, clock = FakeCEC("on"), Clock()
+        battery = Battery(FakeINA(OSError("nack")), cec, clock=clock)
         with self.assertLogs("wignet_tv.battery", "WARNING"):
             self.assertEqual(battery.sample(), Report(True, "cec"))
         cec.state = "standby"
+        clock.now += tv_battery.CEC_SENSE
         self.assertEqual(battery.sample().query(), {"pwr": "bat"})
         cec.state = None
+        clock.now += tv_battery.CEC_SENSE
         self.assertIsNone(battery.sample())             # keep the last report
+
+    def test_cec_alone_when_the_hat_is_said_to_be_there_but_silent(self):
+        cec, clock = FakeCEC("standby"), Clock()
+        with patch.dict(tv_battery.os.environ, {"WIGNET_UPS": "cec"}):
+            with self.assertLogs("wignet_tv.battery", "WARNING"):
+                battery = tv_battery.open_battery(cec, bus="/nonexistent/i2c")
+        battery.clock = clock
+        self.assertEqual(battery.sample().query(), {"pwr": "bat"})
+        cec.state = "on"
+        self.assertIsNone(battery.sample())             # asked again only later
+        self.assertEqual(cec.queries, 1)
+        clock.now += tv_battery.CEC_SENSE
+        self.assertEqual(battery.sample().query(), {"pwr": "ext"})
 
     def test_no_hat_means_no_battery(self):
         with patch.dict(tv_battery.os.environ, {"WIGNET_UPS": "auto"}):

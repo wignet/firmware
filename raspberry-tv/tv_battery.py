@@ -8,7 +8,10 @@ and charges; TV in standby, it runs on the cell.
   current: positive while it charges, negative while it feeds the Pi.  A cell
   feeding the Pi means no USB power: `pwr=bat`.  If the INA219 stops
   answering, the TV's CEC power state stands in for it (on: the USB port is
-  live).  Without the HAT the client reports `pwr=ext` as before.
+  live).  Without the HAT the client reports `pwr=ext` as before, unless
+  `WIGNET_UPS=cec` (or `on`) says a HAT is there whose INA219 cannot be
+  reached (its SDA/SCL pogo pins not touching): CEC alone then tells USB from
+  battery, with no level.
 - **Reporting.**  `pwr=`, `bat=` (a rough LiPo curve), `mv=` and `chg=` go on
   every /schedule.  The server then answers the owner's battery cadence
   rather than the 10 s powered one (docs/power.md), and keeps the history.
@@ -49,6 +52,7 @@ CONFIRM = 2         # readings in a row before the power source is said to chang
 CRITICAL_MV = 3450  # under load; the HAT's protection cuts lower
 TICK = 5            # seconds between two readings
 CEC_EVERY = 60      # seconds between two CEC power queries on battery
+CEC_SENSE = 10      # seconds between two CEC queries when CEC is the only sense
 AWAKE_GRACE = 30    # HDMI stays on this long after what woke it ends
 
 # A single-cell LiPo, millivolts to percent: the same rough curve as the
@@ -141,28 +145,26 @@ class Report:
 class Battery:
     """Where the power comes from, from the INA219, else from CEC."""
 
-    def __init__(self, ina, cec, confirm=CONFIRM):
-        self.ina = ina
+    def __init__(self, ina, cec, confirm=CONFIRM, clock=time.monotonic):
+        self.ina = ina          # None: CEC is the only sense
         self.cec = cec
         self.confirm = confirm
+        self.clock = clock
         self.external = None    # the first reading decides at once
         self.streak = 0
         self.failing = False
+        self.cec_at = None
 
     def sample(self):
+        if self.ina is None:
+            return self._from_cec()
         try:
             reading = self.ina.read()
         except OSError as exc:
             if not self.failing:
                 LOG.warning("UPS HAT unreadable (%s); asking the TV over CEC", exc)
                 self.failing = True
-            state = self.cec.power_status()
-            if state is None:
-                return None
-            # TV on: its USB port is live.  No confirmation needed: CEC is
-            # already a settled state, not a noisy current.
-            self.external, self.streak = state == "on", 0
-            return Report(self.external, "cec")
+            return self._from_cec()
         if self.failing:
             LOG.info("UPS HAT readable again")
             self.failing = False
@@ -176,9 +178,26 @@ class Battery:
                 self.external, self.streak = external, 0
         return Report(self.external, "ups", mv=reading.mv, charging=reading.ma > CHARGE_MA)
 
+    def _from_cec(self):
+        # TV on: its USB port is live.  No confirmation needed: CEC is already
+        # a settled state, not a noisy current.  Asked every CEC_SENSE seconds
+        # at most; in between, None keeps the last report.
+        now = self.clock()
+        if self.cec_at is not None and now - self.cec_at < CEC_SENSE:
+            return None
+        self.cec_at = now
+        state = self.cec.power_status()
+        if state is None:
+            return None
+        self.external, self.streak = state == "on", 0
+        return Report(self.external, "cec")
+
 
 def open_battery(cec, bus=I2C_BUS, address=ADDRESS):
-    """The HAT's Battery, or None when WIGNET_UPS=off or no HAT answers."""
+    """The HAT's Battery, or None when WIGNET_UPS=off or no HAT answers.
+
+    WIGNET_UPS=on or cec says a HAT is there: if its INA219 does not answer,
+    CEC alone tells USB from battery."""
     value = os.environ.get("WIGNET_UPS", "auto").strip().lower()
     if value in ("0", "off", "false", "no"):
         return None
@@ -188,8 +207,9 @@ def open_battery(cec, bus=I2C_BUS, address=ADDRESS):
             LOG.warning("I2C 0x%02x is not an INA219; no battery", address)
             return None
     except OSError as exc:
-        if value in ("1", "on", "true", "yes"):
-            LOG.warning("UPS HAT expected but unreadable (%s)", exc)
+        if value in ("1", "on", "true", "yes", "cec"):
+            LOG.warning("UPS HAT expected but unreadable (%s): CEC tells USB from battery", exc)
+            return Battery(None, cec)
         return None
     LOG.info("UPS HAT found (INA219 at 0x%02x)", address)
     return Battery(ina, cec)
