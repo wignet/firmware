@@ -11,7 +11,7 @@ and charges; TV in standby, it runs on the cell.
   live).  Without the HAT the client reports `pwr=ext` as before, unless
   `WIGNET_UPS=cec` (or `on`) says a HAT is there whose INA219 cannot be
   reached (its SDA/SCL pogo pins not touching): CEC alone then tells USB from
-  battery, with no level.
+  battery, with no level, and HDMI stays on (CEC goes silent without it).
 - **Reporting.**  `pwr=`, `bat=` (a rough LiPo curve), `mv=` and `chg=` go on
   every /schedule.  The server then answers the owner's battery cadence
   rather than the 10 s powered one (docs/power.md), and keeps the history.
@@ -216,11 +216,15 @@ def open_battery(cec, bus=I2C_BUS, address=ADDRESS):
 
 
 class Screen:
-    """HDMI off and a slow CPU, and back.  Every write is best effort."""
+    """HDMI off and a slow CPU, and back.  Every write is best effort.
+
+    `hdmi=False` leaves HDMI on: on the Pi Zero (vc4), CEC goes silent while
+    HDMI is powered down (measured 2026-12-05, blank 1 and 4 alike), so when
+    CEC is the only sense HDMI must stay up to see the TV turn on."""
 
     def __init__(self, blank="/sys/class/graphics/fb0/blank",
-                 governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"):
-        self.blank = Path(blank)
+                 governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", hdmi=True):
+        self.blank = Path(blank) if hdmi else None
         self.governor = Path(governor)
         self.previous_governor = None
 
@@ -234,7 +238,8 @@ class Screen:
 
     def sleep(self):
         # 4 = FB_BLANK_POWERDOWN: DPMS off, the HDMI output stops.
-        self._write(self.blank, "4")
+        if self.blank:
+            self._write(self.blank, "4")
         try:
             current = self.governor.read_text().strip()
         except OSError:
@@ -243,7 +248,8 @@ class Screen:
             self.previous_governor = current
 
     def wake(self):
-        self._write(self.blank, "0")
+        if self.blank:
+            self._write(self.blank, "0")
         if self.previous_governor:
             self._write(self.governor, self.previous_governor)
             self.previous_governor = None

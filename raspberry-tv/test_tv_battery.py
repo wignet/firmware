@@ -1,4 +1,5 @@
 import threading
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -153,6 +154,21 @@ class BatteryTest(unittest.TestCase):
             self.assertIsNone(tv_battery.open_battery(FakeCEC(), bus="/nonexistent/i2c"))
         with patch.dict(tv_battery.os.environ, {"WIGNET_UPS": "off"}):
             self.assertIsNone(tv_battery.open_battery(FakeCEC()))
+
+
+class ScreenTest(unittest.TestCase):
+    def test_without_hdmi_only_the_cpu_slows(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            blank, governor = Path(d, "blank"), Path(d, "governor")
+            blank.write_text("0"); governor.write_text("ondemand")
+            screen = tv_battery.Screen(blank, governor, hdmi=False)
+            screen.sleep()
+            self.assertEqual((blank.read_text(), governor.read_text()), ("0", "powersave"))
+            screen.wake()
+            self.assertEqual(governor.read_text(), "ondemand")
+            tv_battery.Screen(blank, governor).sleep()
+            self.assertEqual(blank.read_text(), "4")
 
 
 class MonitorTest(unittest.TestCase):
