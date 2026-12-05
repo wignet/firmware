@@ -6,6 +6,8 @@ CONFIG_DRM=y
 CONFIG_DRM_VC4=y
 CONFIG_DRM_VC4_HDMI_CEC=y
 CONFIG_I2C_BCM2835=y
+# /dev/i2c-1: a UPS HAT (C)'s INA219 reports the battery (tv_battery.py).
+CONFIG_I2C_CHARDEV=y
 CONFIG_CEC_CORE=y
 # No Raspberry logo, no Bluetooth.
 # CONFIG_LOGO is not set

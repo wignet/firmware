@@ -1,0 +1,360 @@
+"""The Wignet TV on a battery: a Waveshare UPS HAT (C) under the Pi Zero.
+
+The HAT's cell powers the Pi whenever its USB input is dead.  Wired to the
+TV's USB port, that input lives only while the TV is on: TV on, the Pi runs
+and charges; TV in standby, it runs on the cell.
+
+- **Sensing.**  The HAT's INA219 (I2C 0x43) measures the cell's voltage and
+  current: positive while it charges, negative while it feeds the Pi.  A cell
+  feeding the Pi means no USB power: `pwr=bat`.  If the INA219 stops
+  answering, the TV's CEC power state stands in for it (on: the USB port is
+  live).  Without the HAT the client reports `pwr=ext` as before.
+- **Reporting.**  `pwr=`, `bat=` (a rough LiPo curve), `mv=` and `chg=` go on
+  every /schedule.  The server then answers the owner's battery cadence
+  rather than the 10 s powered one (docs/power.md), and keeps the history.
+- **Low power.**  A Pi Zero has no deep sleep, and this HAT cannot switch it
+  off and on again at a set time (no RTC).  On battery, with the TV off and
+  nothing to show, the client turns HDMI off (DPMS through fb0's `blank`) and
+  slows the CPU (`powersave` governor); it polls at the server's battery
+  cadence.  Any wake of the TV (an event, a sound) turns HDMI back on first.
+- **Critical level.**  Below `CRITICAL_MV` on battery, /data is synced and
+  remounted read-only, so the cut that follows cannot damage it.  USB power
+  coming back remounts it read-write.  The HAT's own protection then ends the
+  run; restored USB power boots the Pi again.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+LOG = logging.getLogger("wignet_tv.battery")
+
+I2C_BUS = "/dev/i2c-1"
+I2C_SLAVE = 0x0703          # linux/i2c-dev.h
+ADDRESS = 0x43              # the UPS HAT (C)'s INA219, A0/A1 as shipped
+REG_CONFIG, REG_SHUNT, REG_BUS = 0x00, 0x01, 0x02
+# 32 V bus range, ±320 mV shunt range, 12-bit readings averaged over 32
+# samples, both measured continuously: what Waveshare's own example sets.
+CONFIG = 0x3EEF
+SHUNT_MA_PER_LSB = 0.1      # 10 µV per LSB across the HAT's 0.1 Ω shunt
+
+DISCHARGE_MA = 60   # a cell giving more than this feeds the Pi: no USB power
+CHARGE_MA = 20      # a cell taking more than this is charging
+CONFIRM = 2         # readings in a row before the power source is said to change
+CRITICAL_MV = 3450  # under load; the HAT's protection cuts lower
+TICK = 5            # seconds between two readings
+CEC_EVERY = 60      # seconds between two CEC power queries on battery
+AWAKE_GRACE = 30    # HDMI stays on this long after what woke it ends
+
+# A single-cell LiPo, millivolts to percent: the same rough curve as the
+# ESP32 boards (power_hal.cpp).  Only a level for the owner: the server keeps
+# the millivolts for the drain.
+CURVE = ((4150, 100), (4050, 90), (3970, 80), (3900, 70), (3840, 60), (3790, 50),
+         (3750, 40), (3720, 30), (3690, 20), (3610, 10), (3400, 0))
+
+
+def percent_for(mv):
+    if mv >= CURVE[0][0]:
+        return 100
+    for (high_mv, high_pct), (low_mv, low_pct) in zip(CURVE, CURVE[1:]):
+        if mv >= low_mv:
+            return low_pct + (mv - low_mv) * (high_pct - low_pct) // (high_mv - low_mv)
+    return 0
+
+
+class I2CDevice:
+    """One I2C device through i2c-dev; no smbus package needed."""
+
+    def __init__(self, bus=I2C_BUS, address=ADDRESS):
+        import fcntl
+        self.fd = os.open(bus, os.O_RDWR)
+        try:
+            fcntl.ioctl(self.fd, I2C_SLAVE, address)
+        except OSError:
+            os.close(self.fd)
+            raise
+
+    def read_register(self, register):
+        os.write(self.fd, bytes((register,)))
+        data = os.read(self.fd, 2)
+        if len(data) != 2:
+            raise OSError("short I2C read")
+        return int.from_bytes(data, "big")
+
+    def write_register(self, register, value):
+        os.write(self.fd, bytes((register, value >> 8, value & 0xff)))
+
+
+@dataclass(frozen=True)
+class Reading:
+    mv: int
+    ma: float
+
+
+class INA219:
+    def __init__(self, device):
+        self.device = device
+
+    def configure(self):
+        """Set the ranges; False when what answers at the address is not it."""
+        self.device.write_register(REG_CONFIG, CONFIG)
+        return self.device.read_register(REG_CONFIG) == CONFIG
+
+    def read(self):
+        shunt = self.device.read_register(REG_SHUNT)
+        if shunt >= 0x8000:
+            shunt -= 0x10000
+        bus = self.device.read_register(REG_BUS)
+        return Reading(mv=(bus >> 3) * 4, ma=shunt * SHUNT_MA_PER_LSB)
+
+
+@dataclass(frozen=True)
+class Report:
+    external: bool
+    source: str                 # "ups" or "cec"
+    mv: int | None = None
+    charging: bool | None = None
+
+    @property
+    def percent(self):
+        return None if self.mv is None else percent_for(self.mv)
+
+    @property
+    def critical(self):
+        return not self.external and self.mv is not None and self.mv <= CRITICAL_MV
+
+    def query(self):
+        """The /schedule fields (backoffice/power.py parse_report)."""
+        fields = {"pwr": "ext" if self.external else "bat"}
+        if self.mv is not None:
+            fields.update(bat=self.percent, mv=self.mv)
+        if self.charging is not None:
+            fields["chg"] = "1" if self.charging else "0"
+        return fields
+
+
+class Battery:
+    """Where the power comes from, from the INA219, else from CEC."""
+
+    def __init__(self, ina, cec, confirm=CONFIRM):
+        self.ina = ina
+        self.cec = cec
+        self.confirm = confirm
+        self.external = None    # the first reading decides at once
+        self.streak = 0
+        self.failing = False
+
+    def sample(self):
+        try:
+            reading = self.ina.read()
+        except OSError as exc:
+            if not self.failing:
+                LOG.warning("UPS HAT unreadable (%s); asking the TV over CEC", exc)
+                self.failing = True
+            state = self.cec.power_status()
+            if state is None:
+                return None
+            # TV on: its USB port is live.  No confirmation needed: CEC is
+            # already a settled state, not a noisy current.
+            self.external, self.streak = state == "on", 0
+            return Report(self.external, "cec")
+        if self.failing:
+            LOG.info("UPS HAT readable again")
+            self.failing = False
+        external = reading.ma > -DISCHARGE_MA
+        if self.external is None or external == self.external:
+            self.external = external
+            self.streak = 0
+        else:
+            self.streak += 1
+            if self.streak >= self.confirm:
+                self.external, self.streak = external, 0
+        return Report(self.external, "ups", mv=reading.mv, charging=reading.ma > CHARGE_MA)
+
+
+def open_battery(cec, bus=I2C_BUS, address=ADDRESS):
+    """The HAT's Battery, or None when WIGNET_UPS=off or no HAT answers."""
+    value = os.environ.get("WIGNET_UPS", "auto").strip().lower()
+    if value in ("0", "off", "false", "no"):
+        return None
+    try:
+        ina = INA219(I2CDevice(bus, address))
+        if not ina.configure():
+            LOG.warning("I2C 0x%02x is not an INA219; no battery", address)
+            return None
+    except OSError as exc:
+        if value in ("1", "on", "true", "yes"):
+            LOG.warning("UPS HAT expected but unreadable (%s)", exc)
+        return None
+    LOG.info("UPS HAT found (INA219 at 0x%02x)", address)
+    return Battery(ina, cec)
+
+
+class Screen:
+    """HDMI off and a slow CPU, and back.  Every write is best effort."""
+
+    def __init__(self, blank="/sys/class/graphics/fb0/blank",
+                 governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"):
+        self.blank = Path(blank)
+        self.governor = Path(governor)
+        self.previous_governor = None
+
+    def _write(self, path, value):
+        try:
+            path.write_text(value)
+            return True
+        except OSError as exc:
+            LOG.warning("cannot write %s to %s (%s)", value.strip(), path, exc)
+            return False
+
+    def sleep(self):
+        # 4 = FB_BLANK_POWERDOWN: DPMS off, the HDMI output stops.
+        self._write(self.blank, "4")
+        try:
+            current = self.governor.read_text().strip()
+        except OSError:
+            return
+        if current != "powersave" and self._write(self.governor, "powersave"):
+            self.previous_governor = current
+
+    def wake(self):
+        self._write(self.blank, "0")
+        if self.previous_governor:
+            self._write(self.governor, self.previous_governor)
+            self.previous_governor = None
+
+
+def data_mount(state_dir):
+    """The mount point holding the state, when it is its own partition (/data)."""
+    path = Path(state_dir).resolve()
+    for candidate in (path, *path.parents):
+        if candidate != Path("/") and os.path.ismount(candidate):
+            return str(candidate)
+    return None
+
+
+class BatteryMonitor:
+    """Reads the battery every TICK seconds, reports it, saves what it can."""
+
+    def __init__(self, battery, screen, power, cec, poll_now, mount=None,
+                 clock=time.monotonic, runner=subprocess.run):
+        self.battery = battery
+        self.screen = screen
+        self.power = power
+        self.cec = cec
+        self.poll_now = poll_now
+        self.mount = mount
+        self.clock = clock
+        self.runner = runner
+        self.lock = threading.Lock()
+        self.report = None
+        self.asleep = False
+        self.awake_until = 0.0
+        self.tv_checked_at = None
+        self.tv_on = False
+        self.read_only = False
+        self.stop = threading.Event()
+
+    def query(self):
+        """This poll's power fields; plain `pwr=ext` before the first reading."""
+        with self.lock:
+            report = self.report
+        return report.query() if report is not None else {"pwr": "ext"}
+
+    def keep_awake(self, seconds):
+        """HDMI on now and for `seconds` more: the TV is being woken."""
+        with self.lock:
+            self.awake_until = max(self.awake_until, self.clock() + seconds + AWAKE_GRACE)
+            wake = self.asleep
+            self.asleep = False
+        if wake:
+            LOG.info("HDMI back on for the TV")
+            self.screen.wake()
+
+    def tick(self):
+        report = self.battery.sample()
+        if report is None:
+            return
+        with self.lock:
+            previous = self.report
+            self.report = report
+        if previous is None or previous.external != report.external:
+            LOG.info("power: %s (%s%s)", "USB" if report.external else "battery", report.source,
+                     "" if report.mv is None else f", {report.mv} mV, {report.percent}%")
+            if previous is not None:
+                self.poll_now.set()    # tell the server now: its cadence changes
+        if report.external:
+            self._on_usb()
+        else:
+            self._on_battery(report)
+
+    def _on_usb(self):
+        self.tv_checked_at = None
+        with self.lock:
+            wake = self.asleep
+            self.asleep = False
+        if wake:
+            LOG.info("USB power back: HDMI on")
+            self.screen.wake()
+        if self.read_only and self._remount("rw"):
+            self.read_only = False
+            LOG.info("%s writable again", self.mount)
+
+    def _on_battery(self, report):
+        if report.critical and not self.read_only and self.mount:
+            LOG.warning("battery critical (%d mV): %s read-only until USB power returns",
+                        report.mv, self.mount)
+            self.runner(["sync"], check=False, timeout=30)
+            self.read_only = self._remount("ro")
+        now = self.clock()
+        with self.lock:
+            if self.asleep or now < self.awake_until:
+                return
+        if self.power.busy() or self._tv_is_on(now):
+            return
+        with self.lock:
+            if self.asleep or now < self.awake_until:   # woken meanwhile
+                return
+            self.asleep = True
+        LOG.info("on battery, TV off: HDMI off, CPU powersave")
+        self.screen.sleep()
+
+    def _tv_is_on(self, now):
+        # A TV someone watches keeps its picture even on battery.  Asked at
+        # most every CEC_EVERY seconds: a CEC query is not free.
+        if self.tv_checked_at is None or now - self.tv_checked_at >= CEC_EVERY:
+            self.tv_checked_at = now
+            self.tv_on = self.cec.power_status() == "on"
+        return self.tv_on
+
+    def _remount(self, mode):
+        try:
+            result = self.runner(["mount", "-o", f"remount,{mode}", self.mount],
+                                 check=False, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            LOG.warning("remount %s %s failed: %s", mode, self.mount, exc)
+            return False
+        if result.returncode:
+            LOG.warning("remount %s %s failed: %s", mode, self.mount,
+                        (result.stderr or result.stdout).strip())
+            return False
+        return True
+
+    def run(self):
+        while not self.stop.is_set():
+            try:
+                self.tick()
+            except Exception:   # never let the battery stop the display
+                LOG.exception("battery monitor tick failed")
+            self.stop.wait(TICK)
+
+    def start(self):
+        self.tick()     # the first poll already carries a reading
+        thread = threading.Thread(target=self.run, name="wignet-battery", daemon=True)
+        thread.start()
+        return thread

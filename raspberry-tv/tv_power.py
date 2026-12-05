@@ -33,7 +33,8 @@ WAKE_LEAD = 8           # seconds for the TV and its speakers to become ready
 
 class TVPower:
     def __init__(self, cec, grace=GRACE, min_on=MIN_ON, max_wakes=MAX_WAKES, window=WINDOW,
-                 clock=time.monotonic, timer_factory=threading.Timer, wake_lead=WAKE_LEAD):
+                 clock=time.monotonic, timer_factory=threading.Timer, wake_lead=WAKE_LEAD,
+                 before_wake=None):
         self.cec = cec
         self.grace = grace
         self.min_on = min_on
@@ -48,6 +49,9 @@ class TVPower:
         self.wakes = []         # clock times of the wake-ups it caused
         self.timer = None
         self.ready_at = 0.0     # shared by every content that needs this wake
+        # Called with the seconds asked for before anything else, outside the
+        # lock: on battery, it turns HDMI back on (tv_battery.py).
+        self.before_wake = before_wake
 
     def wake_tv(self, hold_seconds=DEFAULT_HOLD):
         """Request time on screen; True only when a CEC wake was sent.
@@ -55,6 +59,8 @@ class TVPower:
         Readiness is separate: a caller must consult ready_in() even if
         another content already woke the TV and this returns False.
         """
+        if self.before_wake is not None:
+            self.before_wake(hold_seconds)
         with self.lock:
             now = self.clock()
             if self.owned:
@@ -89,6 +95,11 @@ class TVPower:
                 self.until = max(now + hold_seconds, now + self.min_on)
                 self._schedule_locked(now)
             return True
+
+    def busy(self):
+        """Whether a TV this Pi woke is still on, or still starting."""
+        with self.lock:
+            return self.owned or self.clock() < self.ready_at
 
     def ready_in(self):
         """Seconds until a TV we just woke is ready, regardless of the caller."""

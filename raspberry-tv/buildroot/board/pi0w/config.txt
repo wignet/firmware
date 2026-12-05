@@ -16,6 +16,9 @@ disable_overscan=1
 # vc4, built into the kernel so the framebuffer exists before /sbin/init.
 dtoverlay=vc4-kms-v3d,cma-96
 dtparam=audio=on
+# I2C on GPIO 2/3: a UPS HAT (C) reports its battery there (tv_battery.py).
+# Harmless without one: the client then reports USB power as before.
+dtparam=i2c_arm=on
 
 # No Bluetooth; the PL011 UART goes back to GPIO 14/15 for a serial console.
 dtoverlay=disable-bt

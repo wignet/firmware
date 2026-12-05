@@ -12,6 +12,7 @@ fi
 
 install -d -m 0755 /usr/local/lib/wignet-tv
 install -m 0755 "$client_dir/wignet_tv.py" "$client_dir/wifi_setup.py" "$client_dir/cec.py" "$client_dir/tv_power.py" \
+    "$client_dir/tv_battery.py" \
     "$client_dir/boot-splash.sh" /usr/local/lib/wignet-tv/
 install -m 0755 "$client_dir/wignet-tv-boot.sh" /usr/local/sbin/wignet-tv-boot
 install -m 0644 "$client_dir/sound_list.py" "$client_dir/sound_player.py" "$client_dir/tune_render.py" \
@@ -32,8 +33,11 @@ install -m 0644 "$client_dir/wignet-tv-boot.service" /etc/systemd/system/
 install -m 0644 "$client_dir/90-wignet-tv-splash.rules" /etc/udev/rules.d/
 # Load the HDMI driver and its DDC bus first thing, not when udev gets to
 # them: the framebuffer the boot splash goes to waits for both.
-printf "vc4\ni2c_bcm2835\n" >/etc/modules-load.d/wignet-tv.conf
+# i2c-dev: /dev/i2c-1, where a UPS HAT (C) reports its battery (tv_battery.py;
+# also needs dtparam=i2c_arm=on: `raspi-config nonint do_i2c 0`).
+printf "vc4\ni2c_bcm2835\ni2c-dev\n" >/etc/modules-load.d/wignet-tv.conf
 id -u wignet-tv >/dev/null 2>&1 || useradd --system --create-home --user-group wignet-tv
+getent group i2c >/dev/null && usermod -aG i2c wignet-tv
 # StateDirectory= in wignet-tv.service creates /var/lib/wignet-tv with this
 # service account as owner; do not pre-create it as root here.
 cat >/etc/wignet-tv.conf <<'EOF'
