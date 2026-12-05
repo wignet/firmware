@@ -3,6 +3,8 @@
 # client.  inittab restarts this script whenever the client exits.
 set -a
 . /etc/wignet-tv.conf
+# This Pi's own settings (WIGNET_UPS=cec…), kept across updates on /data.
+[ -r /data/wignet-tv/wignet-tv.conf ] && . /data/wignet-tv/wignet-tv.conf
 set +a
 /usr/local/lib/wignet-tv/wifi_setup.py 2>&1 | logger -t wignet-tv-setup
 # Wi-Fi and DNS are now available, including after first-time onboarding.

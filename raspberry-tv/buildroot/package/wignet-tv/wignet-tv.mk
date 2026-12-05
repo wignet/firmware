@@ -15,7 +15,7 @@ WIGNET_TV_LIB = $(TARGET_DIR)/usr/local/lib/wignet-tv
 define WIGNET_TV_INSTALL_TARGET_CMDS
 	$(INSTALL) -d -m 0755 $(WIGNET_TV_LIB)/portal/static
 	$(INSTALL) -m 0755 $(addprefix $(@D)/,wignet_tv.py wifi_setup.py cec.py tv_power.py \
-		boot-splash.sh) $(WIGNET_TV_LIB)/
+		tv_battery.py boot-splash.sh) $(WIGNET_TV_LIB)/
 	$(INSTALL) -m 0644 $(addprefix $(@D)/,wifi_wpa.py sound_list.py sound_player.py \
 		tune_render.py mml.py tv_ota.py) $(WIGNET_TV_LIB)/
 	python3 $(BR2_EXTERNAL_WIGNET_PATH)/../tv_version.py >$(WIGNET_TV_LIB)/VERSION

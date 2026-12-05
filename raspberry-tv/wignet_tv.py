@@ -26,6 +26,7 @@ from urllib.request import Request, urlopen
 
 from cec import CEC
 from tv_power import TVPower
+import tv_battery
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -40,7 +41,7 @@ except ImportError:  # Keep the polling contract importable without display pack
 
 DEFAULT_HOST = "https://api.wignet.app"
 # rgb: shows full sRGB PNGs; screen_size1: w/h below are the real buffer size;
-# power_report1: sends pwr= (always ext: a TV is plugged in).
+# power_report1: sends pwr= (ext, or from a UPS HAT: bat=, mv=, chg=, tv_battery.py).
 CAPS = "v1:rgb,screen_size1,power_report1"
 # The TV's speakers ring the Wignet's sounds: alarms, one-off events and
 # pushed chimes (sound_list1: the whole upcoming list; tune_mml1: MML tunes).
@@ -362,10 +363,16 @@ class EventWakeScheduler:
             self.power.wake_tv(hold_seconds=max(0, window_remaining - delay_seconds))
 
 
-def next_seconds(settings, player=None, ota=None):
+def next_seconds(settings, player=None, ota=None, battery=None):
     """Ask when to poll again; hand the answer's sounds to `player` and its
-    update offer or confirmation to `ota` (tv_ota.py), which may shorten it."""
-    url = settings.schedule_url if ota is None else settings.schedule_url_with(ota.query())
+    update offer or confirmation to `ota` (tv_ota.py), which may shorten it.
+    `battery` (tv_battery.BatteryMonitor) supplies this poll's power fields."""
+    extra = {}
+    if ota is not None:
+        extra.update(ota.query())
+    if battery is not None:
+        extra.update(battery.query())
+    url = settings.schedule_url_with(extra)
     try:
         with urlopen(Request(url, headers={"Accept": "application/json"}), timeout=15) as response:
             payload = json.loads(response.read())
@@ -575,13 +582,9 @@ class Display:
         self._write_image(image)
         self.has_page = True
 
-    @staticmethod
-    def wait(seconds):
-        time.sleep(seconds)
-
 
 def poll_once(settings, display, etag, state_dir, first_frame=False,
-              event_waker=None, player=None, ota=None):
+              event_waker=None, player=None, ota=None, battery=None):
     """Fetch the server-selected frame, then ask when to poll it again."""
     try:
         # The splash replaced whatever was on screen before restart.  Do not
@@ -600,7 +603,7 @@ def poll_once(settings, display, etag, state_dir, first_frame=False,
         print(f"image unavailable ({exc}); keeping the current page", file=sys.stderr)
     # An event boundary can change the selected image without any local logic.
     # The image comes first, so a pushed text is on screen before its sound.
-    return etag, next_seconds(settings, player, ota)
+    return etag, next_seconds(settings, player, ota, battery)
 
 
 def main(argv=None):
@@ -614,14 +617,29 @@ def main(argv=None):
     # being displayed.
     cec = None
     try:
-        cec = CEC.from_environment()
+        cec = CEC.from_environment(state_dir)
     except ValueError as exc:
         print(f"CEC disabled ({exc})", file=sys.stderr)
         cec = CEC(False)
-    cec.wake_tv()
+    # A UPS HAT under the Pi: its battery is reported, and on battery with
+    # the TV off, HDMI goes dark until something wakes the TV.
+    battery = None if once else tv_battery.open_battery(cec)
+    first = battery.sample() if battery is not None else None
+    if first is None or first.external:
+        cec.wake_tv()
+    else:
+        # On battery the TV is in standby (its USB port is dead): a restart
+        # at night, after an update, must not switch a bedroom TV on.
+        print("on battery: TV left in standby at startup", file=sys.stderr)
+    poll_now = threading.Event()
+    monitor = None
     # Events and sounds wake the TV through `power`, which also puts back to
     # sleep a TV it woke itself, and leaves a TV someone switched on alone.
-    power = TVPower(cec)
+    power = TVPower(cec, before_wake=lambda seconds: monitor and monitor.keep_awake(seconds))
+    if battery is not None:
+        monitor = tv_battery.BatteryMonitor(battery, tv_battery.Screen(hdmi=battery.ina is not None),
+                                            power, cec, poll_now,
+                                            mount=tv_battery.data_mount(state_dir))
     event_waker = EventWakeScheduler(power)
     display = Display()
     splash_frame = display.splash()
@@ -639,15 +657,21 @@ def main(argv=None):
     # Declare first: until the server has read caps=, the PNG answers 406.
     # Every normal cycle below keeps the common Wignet order: image, schedule,
     # wait.  The server then chooses the image for any active event or slide.
-    next_seconds(settings, player, ota)
+    if monitor is not None:
+        monitor.start()
+    next_seconds(settings, player, ota, monitor)
     etag = load_etag(state_dir)
     while True:
         etag, delay = poll_once(settings, display, etag, state_dir,
                                 first_frame=not display.has_page,
-                                event_waker=event_waker, player=player, ota=ota)
+                                event_waker=event_waker, player=player, ota=ota,
+                                battery=monitor)
         if once:
             return 0
-        display.wait(delay)
+        # A change of power source cuts the wait short: the server learns
+        # it now, and answers the cadence that goes with it.
+        poll_now.wait(delay)
+        poll_now.clear()
 
 
 if __name__ == "__main__":

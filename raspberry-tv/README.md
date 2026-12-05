@@ -29,7 +29,13 @@ event in response headers so the Pi can coordinate the TV's CEC wake.
 After Wi-Fi onboarding, the graphical client shows a local Wignet splash
 while DNS, TLS and the first download complete. It then sends HDMI-CEC
 `Image View On` followed by `Active Source`, so a compatible television wakes
-from standby and selects the Wignet input.  CEC is enabled by default and can
+from standby and selects the Wignet input. That input is the physical address
+the TV gave the Pi (`3.0.0.0` on HDMI 3), read at each wake and kept in
+`/data/wignet-tv/cec.json` until another is read: a TV that hides it still
+gets the right one (`1.0.0.0` only before any was read). Once the TV answers
+`on`, Active Source is sent again (`TV on: HDMI input 3.0.0.0 selected
+again`), because a TV still starting often drops the first one and stays on
+its previous input.  CEC is enabled by default and can
 be disabled with `WIGNET_CEC=off` in `/etc/wignet-tv.conf`; it is always a
 best-effort action, so a non-CEC monitor still displays normally.
 For a planned display event, the Pi keeps the event image ready and sends the
@@ -224,6 +230,52 @@ The original Pi Zero W stays powered while this client follows
 shutdown at a chosen time. A planned display event can wake the TV over CEC,
 but not a powered-off or sleeping Pi. Timed Pi wake needs an external RTC/power
 board or a later Pi model with a wake-capable RTC.
+
+### On a battery: Waveshare UPS HAT (C)
+
+`tv_battery.py` supports a [Waveshare UPS HAT (C)](https://www.waveshare.com/wiki/UPS_HAT_(C))
+under the Pi Zero, its USB input wired to the TV's USB port: TV on, the Pi
+runs from the TV and charges its cell; TV in standby, the port goes dead and
+the cell takes over. Nothing to configure: the client finds the HAT's INA219
+on I2C (`/dev/i2c-1`, 0x43) at startup (`WIGNET_UPS=off` ignores it).
+
+- **Reported:** `pwr=bat` while the cell feeds the Pi (more than 60 mA out,
+  two readings in a row, read every 5 s), else `pwr=ext`; with `bat=` (a
+  rough LiPo curve), `mv=` and `chg=`. The server then answers the owner's
+  battery cadence (`set_battery_sync_interval`) instead of the powered one,
+  and keeps the history (`get_power_history`). A change of source is sent at
+  once, without waiting out the current cadence.
+- **CEC:** if the INA219 stops answering, the TV's CEC power state stands in
+  (on: its USB port is live, `pwr=ext`). Without a HAT, `pwr=ext` as before:
+  a TV in standby does not mean a battery.
+- **A HAT whose INA219 cannot be reached** (its SDA/SCL pogo pins not
+  touching, the Pi out of reach behind the TV): put `WIGNET_UPS=cec` in
+  `/data/wignet-tv/wignet-tv.conf` (kept across updates, read after
+  `/etc/wignet-tv.conf`). CEC alone then tells USB from battery, asked every
+  10 s: `pwr=bat` with no level, and the CPU in `powersave`; HDMI stays on,
+  because the Pi Zero's CEC goes silent while HDMI is powered down (measured
+  2026-12-05) and the client would not see the TV turn on again.
+- **Low power:** a Pi Zero has no deep sleep, and this HAT cannot switch it
+  off and on again at a set time. On battery, with the TV off (CEC asked at
+  most once a minute) and nothing woken by the Pi, HDMI is turned off (DPMS,
+  fb0 `blank`) and the CPU governor set to `powersave`. Any wake of the TV,
+  an event or a sound, turns HDMI back on before the CEC wake; USB power
+  coming back does too.
+- **Critical:** under 3450 mV on battery, `/data` is synced and remounted
+  read-only, so the cut that follows cannot damage it; USB power coming back
+  remounts it read-write.
+
+Needs `dtparam=i2c_arm=on` and `CONFIG_I2C_CHARDEV` (both in the Buildroot
+image). On Pi OS: `sudo raspi-config nonint do_i2c 0`; the service account
+then reads the battery, but HDMI blanking, the governor and the remount need
+root, so low power is the Buildroot image's.
+
+Not yet measured on the bench (2026-12-05): the drain with HDMI off, that
+CEC still answers with HDMI blanked, the sign and noise of the INA219
+current on this wiring, and that the HAT restarts the Pi when USB power
+returns after its protection cut. A 1000 mAh cell at an estimated 0.4 to
+0.6 W gives roughly 5 to 8 hours; `get_power_history`'s `latest_battery_run`
+will give the real figure.
 
 `/schedule` is a real device contact and updates the Wignet's known presence.
 `--once` is available for a local setup diagnostic; it still makes that

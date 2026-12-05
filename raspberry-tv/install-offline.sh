@@ -22,6 +22,7 @@ fi
 test -d "$rootfs/etc/systemd/system"
 install -d -m 0755 "$rootfs/usr/local/lib/wignet-tv"
 install -m 0755 "$base_dir/wignet_tv.py" "$base_dir/wifi_setup.py" "$base_dir/cec.py" "$base_dir/tv_power.py" \
+    "$base_dir/tv_battery.py" \
     "$base_dir/boot-splash.sh" "$rootfs/usr/local/lib/wignet-tv/"
 install -d -m 0755 "$rootfs/usr/local/sbin"
 install -m 0755 "$base_dir/wignet-tv-boot.sh" "$rootfs/usr/local/sbin/wignet-tv-boot"
