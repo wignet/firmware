@@ -631,6 +631,10 @@ def main(argv=None):
         # On battery the TV is in standby (its USB port is dead): a restart
         # at night, after an update, must not switch a bedroom TV on.
         print("on battery: TV left in standby at startup", file=sys.stderr)
+    # The radio's default is power saving, which delays packets.  Only a Pi on
+    # battery with the TV off goes back to it (tv_battery.Screen).
+    if not once:
+        tv_battery.wifi_power_save(False)
     poll_now = threading.Event()
     monitor = None
     # Events and sounds wake the TV through `power`, which also puts back to

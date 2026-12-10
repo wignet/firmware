@@ -260,9 +260,12 @@ on I2C (`/dev/i2c-1`, 0x43) at startup (`WIGNET_UPS=off` ignores it).
 - **Low power:** a Pi Zero has no deep sleep, and this HAT cannot switch it
   off and on again at a set time. On battery, with the TV off (CEC asked at
   most once a minute) and nothing woken by the Pi, HDMI is turned off (DPMS,
-  fb0 `blank`) and the CPU governor set to `powersave`. Any wake of the TV,
-  an event or a sound, turns HDMI back on before the CEC wake; USB power
-  coming back does too.
+  fb0 `blank`), the CPU governor set to `powersave` and Wi-Fi power saving
+  turned on. Any wake of the TV, an event or a sound, undoes this before the
+  CEC wake; USB power coming back does too.
+- **Wi-Fi power saving** is off the rest of the time, with or without a HAT:
+  the radio's default delays packets (to the router, measured 2026-12-11 on a
+  Pi Zero W, 20 pings: 13 ms average and 58 ms worst with it, 6 and 8 without).
 - **Critical:** under 3450 mV on battery, `/data` is synced and remounted
   read-only, so the cut that follows cannot damage it; USB power coming back
   remounts it read-write.
