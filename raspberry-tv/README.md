@@ -41,9 +41,11 @@ best-effort action, so a non-CEC monitor still displays normally.
 For a planned display event, the Pi keeps the event image ready and sends the
 CEC wake at the event's scheduled time, even when its display window opens
 earlier for `lead_seconds`. If the Pi first polls after the scheduled time but
-the display window is still open, it wakes immediately. Slide changes and
-text/image pushes do not wake the TV; a sound does, planned or pushed (see
-below). The Pi itself must remain powered and connected.
+the display window is still open, it wakes immediately. A push for a while
+(`push_event` with `duration_seconds`) is an event too: the server sends the
+same headers, with a wake now and a window that lasts the push, so the TV wakes
+for it. Slide changes and pushes that replace the slides do not wake the TV; a
+sound does, planned or pushed (see below). The Pi itself must remain powered and connected.
 
 `tv_power.py` decides who owns the TV, so a bedroom television is neither woken
 for nothing nor switched off under someone watching it:

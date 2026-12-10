@@ -182,15 +182,18 @@ GET https://api.wignet.app/pic/4displayB5.png?mac=<device-mac>&w=1920&h=1080
 - A reader with speakers adds `wake_alarm,audio_out,sound_list1,tune_mml1`
   and rings the `sounds` list (`raspberry-tv/sound_player.py`).
 
-During a planned display event, image responses (`200` and `304`) carry
+During an event, image responses (`200` and `304`) carry
 `X-Wignet-Event-Occurrence` (an opaque per-occurrence token),
 `X-Wignet-Event-Wake-After` (seconds until the event's time) and
 `X-Wignet-Event-Window-Remaining` (seconds until the display window ends).
-They are absent for slides, pushes and the Welcome page. The HDMI client uses
+An event is a planned display event, or a push for a while (since
+2026-12-10): for a push, `Wake-After` is `0` and the window is what remains of
+its duration. They are absent for slides, pushes that replace the slides and
+the Welcome page. The HDMI client uses
 them to wake the TV over CEC at the event time with the image already
 prepared, and to return it to standby 90 s after the window if it found it in
-standby. An immediate publication (a push, a slide) is not a planned event and
-does not wake a TV in standby. See [docs/hdmi_tv.md](docs/hdmi_tv.md).
+standby. A publication that replaces the slides, or a slide change, is not an
+event and does not wake a TV in standby. See [docs/hdmi_tv.md](docs/hdmi_tv.md).
 
 ## Testing a client
 
