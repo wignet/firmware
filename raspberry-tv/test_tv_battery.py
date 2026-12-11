@@ -164,13 +164,30 @@ class ScreenTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             blank, governor = Path(d, "blank"), Path(d, "governor")
             blank.write_text("0"); governor.write_text("ondemand")
-            screen = tv_battery.Screen(blank, governor, hdmi=False)
+            radio = []
+            screen = tv_battery.Screen(blank, governor, hdmi=False, wifi=radio.append)
             screen.sleep()
             self.assertEqual((blank.read_text(), governor.read_text()), ("0", "powersave"))
             screen.wake()
             self.assertEqual(governor.read_text(), "ondemand")
-            tv_battery.Screen(blank, governor).sleep()
+            self.assertEqual(radio, [True, False])
+            tv_battery.Screen(blank, governor, wifi=radio.append).sleep()
             self.assertEqual(blank.read_text(), "4")
+
+
+class WifiPowerSaveTest(unittest.TestCase):
+    def test_sets_the_radio_with_iw(self):
+        commands, runner = ran()
+        tv_battery.wifi_power_save(False, runner)
+        tv_battery.wifi_power_save(True, runner)
+        self.assertEqual(commands, [["iw", "dev", "wlan0", "set", "power_save", "off"],
+                                    ["iw", "dev", "wlan0", "set", "power_save", "on"]])
+
+    def test_a_failure_is_only_logged(self):
+        def missing(command, **kwargs):
+            raise FileNotFoundError("iw")
+        with self.assertLogs("wignet_tv.battery", "WARNING"):
+            tv_battery.wifi_power_save(False, missing)
 
 
 class MonitorTest(unittest.TestCase):

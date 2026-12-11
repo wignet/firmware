@@ -17,9 +17,11 @@ and charges; TV in standby, it runs on the cell.
   rather than the 10 s powered one (docs/power.md), and keeps the history.
 - **Low power.**  A Pi Zero has no deep sleep, and this HAT cannot switch it
   off and on again at a set time (no RTC).  On battery, with the TV off and
-  nothing to show, the client turns HDMI off (DPMS through fb0's `blank`) and
-  slows the CPU (`powersave` governor); it polls at the server's battery
-  cadence.  Any wake of the TV (an event, a sound) turns HDMI back on first.
+  nothing to show, the client turns HDMI off (DPMS through fb0's `blank`),
+  slows the CPU (`powersave` governor) and lets the Wi-Fi radio doze; it polls
+  at the server's battery cadence.  Any wake of the TV (an event, a sound)
+  undoes all three first.  Awake, Wi-Fi power saving is off: it delays
+  packets, which a video stream shows.
 - **Critical level.**  Below `CRITICAL_MV` on battery, /data is synced and
   remounted read-only, so the cut that follows cannot damage it.  USB power
   coming back remounts it read-write.  The HAT's own protection then ends the
@@ -215,15 +217,30 @@ def open_battery(cec, bus=I2C_BUS, address=ADDRESS):
     return Battery(ina, cec)
 
 
+def wifi_power_save(on, runner=subprocess.run):
+    """The Wi-Fi radio's power saving, on or off.  Best effort (needs root)."""
+    command = ["iw", "dev", "wlan0", "set", "power_save", "on" if on else "off"]
+    try:
+        result = runner(command, check=False, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        LOG.warning("Wi-Fi power saving unchanged (%s)", exc)
+        return
+    if result.returncode:
+        LOG.warning("Wi-Fi power saving unchanged (%s)",
+                    (result.stderr or result.stdout).strip())
+
+
 class Screen:
-    """HDMI off and a slow CPU, and back.  Every write is best effort.
+    """HDMI off, a slow CPU and a dozing Wi-Fi radio, and back.  Best effort.
 
     `hdmi=False` leaves HDMI on: on the Pi Zero (vc4), CEC goes silent while
     HDMI is powered down (measured 2026-12-05, blank 1 and 4 alike), so when
     CEC is the only sense HDMI must stay up to see the TV turn on."""
 
     def __init__(self, blank="/sys/class/graphics/fb0/blank",
-                 governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", hdmi=True):
+                 governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", hdmi=True,
+                 wifi=wifi_power_save):
+        self.wifi = wifi
         self.blank = Path(blank) if hdmi else None
         self.governor = Path(governor)
         self.previous_governor = None
@@ -240,6 +257,7 @@ class Screen:
         # 4 = FB_BLANK_POWERDOWN: DPMS off, the HDMI output stops.
         if self.blank:
             self._write(self.blank, "4")
+        self.wifi(True)
         try:
             current = self.governor.read_text().strip()
         except OSError:
@@ -250,6 +268,7 @@ class Screen:
     def wake(self):
         if self.blank:
             self._write(self.blank, "0")
+        self.wifi(False)
         if self.previous_governor:
             self._write(self.governor, self.previous_governor)
             self.previous_governor = None
@@ -347,8 +366,8 @@ class BatteryMonitor:
             if self.asleep or now < self.awake_until:   # woken meanwhile
                 return
             self.asleep = True
-        LOG.info("on battery, TV off: %s", "HDMI off, CPU powersave" if self.screen.blank
-                 else "CPU powersave (HDMI kept on for CEC)")
+        LOG.info("on battery, TV off: %s", "HDMI off, CPU and Wi-Fi powersave"
+                 if self.screen.blank else "CPU and Wi-Fi powersave (HDMI kept on for CEC)")
         self.screen.sleep()
 
     def _tv_is_on(self, now):
