@@ -12,7 +12,7 @@ fi
 
 install -d -m 0755 /usr/local/lib/wignet-tv
 install -m 0755 "$client_dir/wignet_tv.py" "$client_dir/wifi_setup.py" "$client_dir/cec.py" "$client_dir/tv_power.py" \
-    "$client_dir/tv_battery.py" \
+    "$client_dir/tv_battery.py" "$client_dir/tv_video.py" \
     "$client_dir/boot-splash.sh" /usr/local/lib/wignet-tv/
 install -m 0755 "$client_dir/wignet-tv-boot.sh" /usr/local/sbin/wignet-tv-boot
 install -m 0644 "$client_dir/sound_list.py" "$client_dir/sound_player.py" "$client_dir/tune_render.py" \

@@ -12,6 +12,7 @@ square of the progress; without a tune, the WAV named by `sound` if this TV
 has one, else an 880 Hz beep.
 """
 import subprocess
+from contextlib import nullcontext
 import sys
 import threading
 import time
@@ -65,6 +66,8 @@ class Player:
         self.power = power
         self.device = device
         self.popen = popen
+        # Held while a sound plays: a video frees the output meanwhile.
+        self.exclusive = nullcontext
         self._lock = threading.Lock()
         self._render_lock = threading.Lock()
         self._changed = threading.Event()
@@ -205,6 +208,10 @@ class Player:
                 self._changed.clear()
 
     def ring(self, entry, tunes):
+        with self.exclusive():
+            return self._ring(entry, tunes)
+
+    def _ring(self, entry, tunes):
         samples = self.samples_for(entry, tunes)
         total = (entry["fadeInSec"] + entry["maxDurationSec"]) * RATE
         late = self.now() - entry["epoch"]

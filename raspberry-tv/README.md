@@ -136,6 +136,23 @@ original Pi Zero). The Pi renders nothing: the server prepares each page at
 the size the Pi declares, which is the HDMI mode's unless `/etc/wignet-tv.conf`
 sets one. A size set by the fleet administrator, if any, wins.
 
+## Video
+
+On the Buildroot image the client declares `video1`, and an agent can publish
+a video address (`push_video`). `tv_video.py` plays it with GStreamer: the
+Pi's hardware H.264 decoder straight to the HDMI plane, sound to ALSA. MP4
+over http(s), HLS and RTSP, up to 1080p30; not YouTube-like player pages.
+
+- A video loops until something else is published; a stream that fails is
+  retried, up to once a minute, with the still page shown meanwhile.
+- It stops while a sound rings, and does not play on battery with the TV off.
+- `WIGNET_VIDEO=off` in `/etc/wignet-tv.conf` turns it off. Pi OS installs
+  have no GStreamer unless you add it, and then declare nothing.
+
+Bench on the Pi Zero W, 2026-12-11, pipelines run by hand: 720p30 and 1080p30
+dropped about 1 % of frames at under 30 % CPU; a 60 fps HLS stream about 6 %
+at 480p. RTSP is not tested.
+
 ## Install a fresh card
 
 1. In Raspberry Pi Imager, choose **Raspberry Pi OS Lite (32-bit)** for a Pi
