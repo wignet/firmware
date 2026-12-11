@@ -13,11 +13,12 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# What install.sh copies to the Pi (tests and Buildroot recipes are not code
-# the Pi runs).
+# What install.sh or the Buildroot package copies to the Pi (tests and
+# Buildroot recipes are not code the Pi runs).
 INPUTS = ("wignet_tv.py", "wifi_setup.py", "wifi_wpa.py", "cec.py", "tv_power.py",
-          "tv_video.py", "sound_list.py", "sound_player.py", "tune_render.py", "boot-splash.sh",
-          "wignet-tv-boot.sh", "../esp32/portal")
+          "tv_battery.py", "tv_ota.py", "tv_video.py", "sound_list.py", "sound_player.py",
+          "tune_render.py", "mml.py", "boot-splash.sh", "wignet-tv-boot.sh",
+          "../esp32/portal")
 
 
 def _git(*args):
