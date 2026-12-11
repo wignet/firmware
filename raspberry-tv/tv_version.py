@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 # What install.sh copies to the Pi (tests and Buildroot recipes are not code
 # the Pi runs).
 INPUTS = ("wignet_tv.py", "wifi_setup.py", "wifi_wpa.py", "cec.py", "tv_power.py",
-          "sound_list.py", "sound_player.py", "tune_render.py", "boot-splash.sh",
+          "tv_video.py", "sound_list.py", "sound_player.py", "tune_render.py", "boot-splash.sh",
           "wignet-tv-boot.sh", "../esp32/portal")
 
 

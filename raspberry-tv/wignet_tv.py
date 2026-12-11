@@ -27,6 +27,7 @@ from urllib.request import Request, urlopen
 from cec import CEC
 from tv_power import TVPower
 import tv_battery
+import tv_video
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -46,6 +47,8 @@ CAPS = "v1:rgb,screen_size1,power_report1"
 # The TV's speakers ring the Wignet's sounds: alarms, one-off events and
 # pushed chimes (sound_list1: the whole upcoming list; tune_mml1: MML tunes).
 SOUND_CAPS = CAPS + ",wake_alarm,audio_out,sound_list1,tune_mml1"
+# video1: plays a video from its address (tv_video.py), where GStreamer is.
+VIDEO_CAPS = ",video1"
 # ota1: updates itself over the air (tv_ota.py), Buildroot image only.
 OTA_CAPS = ",ota1"
 FALLBACK_SECONDS = 60
@@ -272,7 +275,13 @@ def save_splash(state_dir, display, frame):
         print(f"cannot cache the boot splash ({exc})", file=sys.stderr)
 
 
-def get_image(settings, etag=None):
+def get_image(settings, etag=None, on_video=None):
+    """The page, or its 304.  `on_video` gets what to play with it, or None."""
+    def video(headers):
+        if on_video is not None:
+            on_video(None if headers is None else tv_video.parse(
+                headers.get("X-Wignet-Video-Url"), headers.get("X-Wignet-Video-Format")))
+
     headers = {"Accept": "image/png"}
     if etag:
         headers["If-None-Match"] = etag
@@ -281,10 +290,13 @@ def get_image(settings, etag=None):
         with urlopen(request, timeout=20) as response:
             if response.headers.get_content_type() != "image/png":
                 raise ValueError("server did not return a PNG")
-            return (response.read(), response.headers.get("ETag"), False,
-                    event_wake(response.headers))
+            answer = (response.read(), response.headers.get("ETag"), False,
+                      event_wake(response.headers))
+            video(response.headers)
+            return answer
     except HTTPError as exc:
         if exc.code == 304:
+            video(exc.headers)
             return None, etag, True, event_wake(exc.headers)
         raise
 
@@ -584,13 +596,15 @@ class Display:
 
 
 def poll_once(settings, display, etag, state_dir, first_frame=False,
-              event_waker=None, player=None, ota=None, battery=None):
+              event_waker=None, player=None, ota=None, battery=None, video=None):
     """Fetch the server-selected frame, then ask when to poll it again."""
     try:
         # The splash replaced whatever was on screen before restart.  Do not
         # accept a 304 until this process has actually drawn a full frame.
+        wanted = []
         data, received_etag, unchanged, wake_event = get_image(
-            settings, None if first_frame else etag)
+            settings, None if first_frame else etag,
+            **({} if video is None else {"on_video": wanted.append}))
         if data is not None:
             display.page(data)
             etag = received_etag
@@ -599,6 +613,9 @@ def poll_once(settings, display, etag, state_dir, first_frame=False,
             raise ValueError("empty image response")
         if event_waker is not None:
             event_waker.update(wake_event)
+        # After the page: the video plays over it, and ends back on it.
+        if video is not None and wanted:
+            video.update(wanted[-1])
     except (HTTPError, URLError, ValueError, OSError) as exc:  # OSError: undecodable PNG
         print(f"image unavailable ({exc}); keeping the current page", file=sys.stderr)
     # An event boundary can change the selected image without any local logic.
@@ -654,7 +671,15 @@ def main(argv=None):
     player = None if once else start_player(state_dir, power)
     # Over-the-air updates on the Buildroot image's A/B slots only.
     ota = None if once else start_ota(mac, state_dir)
+    # Not on battery with the TV off: nobody watches.
+    video = None if once else tv_video.open_player(
+        device=os.environ.get("WIGNET_AUDIO_DEVICE") or "default",
+        allowed=lambda: monitor is None or not monitor.asleep)
+    if video is not None and player is not None:
+        player.exclusive = video.hold
     caps = SOUND_CAPS if player is not None else CAPS
+    if video is not None:
+        caps += VIDEO_CAPS
     settings = Settings(host, mac, *checked_size(width, height),
                         caps=caps + OTA_CAPS if ota is not None else caps,
                         fw=installed_version())
@@ -669,7 +694,7 @@ def main(argv=None):
         etag, delay = poll_once(settings, display, etag, state_dir,
                                 first_frame=not display.has_page,
                                 event_waker=event_waker, player=player, ota=ota,
-                                battery=monitor)
+                                battery=monitor, video=video)
         if once:
             return 0
         # A change of power source cuts the wait short: the server learns

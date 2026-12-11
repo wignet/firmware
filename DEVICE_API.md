@@ -195,6 +195,19 @@ prepared, and to return it to standby 90 s after the window if it found it in
 standby. A publication that replaces the slides, or a slide change, is not an
 event and does not wake a TV in standby. See [docs/hdmi_tv.md](docs/hdmi_tv.md).
 
+### Video (`video1`)
+
+An RGB reader that declares `video1` may be sent a video. `/pic` then answers
+a still page with, on a 200 and on a 304:
+
+- `X-Wignet-Video-Url`: an `http`, `https` or `rtsp` address;
+- `X-Wignet-Video-Format`: `mp4`, `hls` or `rtsp`.
+
+The reader plays that stream (H.264 up to 1080p30, AAC sound) over the page,
+in a loop, while the headers come, and stops at the first answer without
+them. If it cannot play it, the page stays. It must not log the address: it
+may hold a password or a token.
+
 ## Testing a client
 
 Use a device of your own. Before a release, check on the hardware:
