@@ -174,6 +174,32 @@ class ScreenTest(unittest.TestCase):
             tv_battery.Screen(blank, governor, wifi=radio.append).sleep()
             self.assertEqual(blank.read_text(), "4")
 
+    def test_the_act_led_goes_off_and_gets_its_trigger_back(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            governor, led = Path(d, "governor"), Path(d, "ACT")
+            governor.write_text("ondemand")
+            led.mkdir()
+            (led / "trigger").write_text("none timer heartbeat [actpwr] mmc0\n")
+            (led / "brightness").write_text("1")
+            screen = tv_battery.Screen(governor=governor, hdmi=False, wifi=lambda on: None, led=led)
+            screen.sleep()
+            self.assertEqual(((led / "trigger").read_text(), (led / "brightness").read_text()),
+                             ("none", "0"))
+            screen.wake()
+            self.assertEqual((led / "trigger").read_text(), "actpwr")
+
+    def test_no_led_is_no_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            governor = Path(d, "governor")
+            governor.write_text("ondemand")
+            screen = tv_battery.Screen(governor=governor, hdmi=False, wifi=lambda on: None,
+                                       led=Path(d, "missing"))
+            with self.assertNoLogs("wignet_tv.battery", "WARNING"):
+                screen.sleep()      # no ACT LED: nothing to turn off
+                screen.wake()
+
 
 class WifiPowerSaveTest(unittest.TestCase):
     def test_sets_the_radio_with_iw(self):
@@ -216,6 +242,7 @@ class MonitorTest(unittest.TestCase):
             monitor.tick()
         self.assertTrue(self.poll_now.is_set())
         self.assertEqual(monitor.query()["pwr"], "bat")
+        self.assertEqual(monitor.query()["slp"], "1")     # the server skips the slides
         self.assertEqual(self.screen.calls, ["sleep"])
         monitor.tick()
         self.assertEqual(self.screen.calls, ["sleep"])    # once
@@ -238,8 +265,11 @@ class MonitorTest(unittest.TestCase):
             monitor.tick()
             self.assertEqual(self.screen.calls, ["sleep"])
             with self.assertLogs("wignet_tv.power", "INFO"):
+                self.poll_now.clear()
                 self.assertTrue(self.power.wake_tv(hold_seconds=300))
         self.assertEqual(self.screen.calls, ["sleep", "wake"])
+        self.assertTrue(self.poll_now.is_set())          # the current page is drawn again
+        self.assertNotIn("slp", monitor.query())
         monitor.tick()                                    # the TV is ours: stays on
         self.clock.now += 300 + tv_battery.AWAKE_GRACE
         self.power.owned = False                          # tv_power put it back to standby

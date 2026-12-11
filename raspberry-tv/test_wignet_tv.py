@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
@@ -257,6 +258,28 @@ class TvClientTests(unittest.TestCase):
         self.assertEqual(etag, '"fresh"')
         self.assertEqual(delay, 42)
         self.assertEqual(order, [("display", b"PNG"), ("schedule", None)])
+
+    def test_asleep_on_battery_nothing_is_drawn_unless_an_event_wakes_the_tv(self):
+        drawn = []
+
+        class Display:
+            def page(self, data):
+                drawn.append(data)
+
+        asleep = SimpleNamespace(asleep=True)
+        wake = {"occurrence": "e1:2026-12-12T07:00:00Z", "delay_seconds": 300}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(wignet_tv, "next_seconds", return_value=900):
+            with patch.object(wignet_tv, "get_image",
+                              side_effect=lambda *_: (b"SLIDE", '"slide"', False, None)):
+                etag, delay = wignet_tv.poll_once(self.settings, Display(), '"old"', directory,
+                                                  battery=asleep)
+            self.assertEqual((etag, delay, drawn), ('"old"', 900, []))
+            with patch.object(wignet_tv, "get_image",
+                              side_effect=lambda *_: (b"EVENT", '"event"', False, wake)):
+                etag, _ = wignet_tv.poll_once(self.settings, Display(), etag, directory,
+                                              battery=asleep)
+            self.assertEqual((etag, drawn), ('"event"', [b"EVENT"]))
 
     def test_startup_fetch_ignores_persisted_etag_until_a_frame_is_drawn(self):
         requested = []

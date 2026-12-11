@@ -93,6 +93,10 @@ ignored without making `/schedule` fail.
   LCD boards) also declares `stays_awake1` and keeps the powered cadence on
   battery; its `pwr=` then only informs the owner. An absent `pwr` clears the
   previous report; an invalid value is ignored. See [docs/power.md](docs/power.md).
+  `slp=1` (with `pwr=bat`): nobody watches the screen (the Wignet TV with its
+  TV in standby). The answer's `nextRefreshSec` then skips slide changes and
+  the end of a push, and keeps the battery interval and the next event's
+  display window.
 - **Wi-Fi, `wifi=<URL-encoded JSON>`**, sent by every build: the network in
   use, its signal and the known networks' names, never passwords
   (`{"cur", "rssi", "known"}`). The answer may carry `wifiForget` (`[names]`):

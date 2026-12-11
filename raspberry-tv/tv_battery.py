@@ -18,10 +18,12 @@ and charges; TV in standby, it runs on the cell.
 - **Low power.**  A Pi Zero has no deep sleep, and this HAT cannot switch it
   off and on again at a set time (no RTC).  On battery, with the TV off and
   nothing to show, the client turns HDMI off (DPMS through fb0's `blank`),
-  slows the CPU (`powersave` governor) and lets the Wi-Fi radio doze; it polls
-  at the server's battery cadence.  Any wake of the TV (an event, a sound)
-  undoes all three first.  Awake, Wi-Fi power saving is off: it delays
-  packets, which a video stream shows.
+  slows the CPU (`powersave` governor), lets the Wi-Fi radio doze and turns
+  the ACT LED off.  Asleep, its polls say `slp=1`: the server's cadence then
+  follows the owner's battery interval and the next event alone, not the
+  slides, and the client draws nothing until an event or the TV wakes it.
+  Any wake of the TV (an event, a sound) undoes all of it first.  Awake,
+  Wi-Fi power saving is off: it delays packets, which a video stream shows.
 - **Critical level.**  Below `CRITICAL_MV` on battery, /data is synced and
   remounted read-only, so the cut that follows cannot damage it.  USB power
   coming back remounts it read-write.  The HAT's own protection then ends the
@@ -231,7 +233,8 @@ def wifi_power_save(on, runner=subprocess.run):
 
 
 class Screen:
-    """HDMI off, a slow CPU and a dozing Wi-Fi radio, and back.  Best effort.
+    """HDMI off, a slow CPU, a dozing Wi-Fi radio and the ACT LED off, and
+    back.  Best effort.
 
     `hdmi=False` leaves HDMI on: on the Pi Zero (vc4), CEC goes silent while
     HDMI is powered down (measured 2026-12-05, blank 1 and 4 alike), so when
@@ -239,11 +242,13 @@ class Screen:
 
     def __init__(self, blank="/sys/class/graphics/fb0/blank",
                  governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", hdmi=True,
-                 wifi=wifi_power_save):
+                 wifi=wifi_power_save, led="/sys/class/leds/ACT"):
         self.wifi = wifi
         self.blank = Path(blank) if hdmi else None
         self.governor = Path(governor)
         self.previous_governor = None
+        self.led = Path(led)
+        self.previous_trigger = None
 
     def _write(self, path, value):
         try:
@@ -258,12 +263,29 @@ class Screen:
         if self.blank:
             self._write(self.blank, "4")
         self.wifi(True)
+        self._led_off()
         try:
             current = self.governor.read_text().strip()
         except OSError:
             return
         if current != "powersave" and self._write(self.governor, "powersave"):
             self.previous_governor = current
+
+    def _led_off(self):
+        # The trigger file lists them all, the active one in brackets.
+        try:
+            listed = (self.led / "trigger").read_text().split()
+        except OSError:
+            return      # no ACT LED here
+        active = next((t[1:-1] for t in listed if t.startswith("[")), None)
+        if active and active != "none" and self._write(self.led / "trigger", "none"):
+            self.previous_trigger = active
+        self._write(self.led / "brightness", "0")
+
+    def _led_on(self):
+        if self.previous_trigger:
+            self._write(self.led / "trigger", self.previous_trigger)
+            self.previous_trigger = None
 
     def wake(self):
         if self.blank:
@@ -272,6 +294,7 @@ class Screen:
         if self.previous_governor:
             self._write(self.governor, self.previous_governor)
             self.previous_governor = None
+        self._led_on()
 
 
 def data_mount(state_dir):
@@ -306,10 +329,14 @@ class BatteryMonitor:
         self.stop = threading.Event()
 
     def query(self):
-        """This poll's power fields; plain `pwr=ext` before the first reading."""
+        """This poll's power fields; plain `pwr=ext` before the first reading.
+        `slp=1` while asleep: the server's cadence then skips slide changes."""
         with self.lock:
-            report = self.report
-        return report.query() if report is not None else {"pwr": "ext"}
+            report, asleep = self.report, self.asleep
+        fields = report.query() if report is not None else {"pwr": "ext"}
+        if asleep:
+            fields["slp"] = "1"
+        return fields
 
     def keep_awake(self, seconds):
         """HDMI on now and for `seconds` more: the TV is being woken."""
@@ -320,6 +347,7 @@ class BatteryMonitor:
         if wake:
             LOG.info("HDMI back on for the TV")
             self.screen.wake()
+            self.poll_now.set()     # draw what is current: asleep, nothing was
 
     def tick(self):
         report = self.battery.sample()
