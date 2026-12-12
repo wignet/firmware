@@ -271,9 +271,13 @@ on I2C (`/dev/i2c-1`, 0x43) at startup (`WIGNET_UPS=off` ignores it).
   touching, the Pi out of reach behind the TV): put `WIGNET_UPS=cec` in
   `/data/wignet-tv/wignet-tv.conf` (kept across updates, read after
   `/etc/wignet-tv.conf`). CEC alone then tells USB from battery, asked every
-  10 s: `pwr=bat` with no level, and the CPU in `powersave`; HDMI stays on,
-  because the Pi Zero's CEC goes silent while HDMI is powered down (measured
-  2026-12-05) and the client would not see the TV turn on again.
+  10 s: `pwr=bat` with no level. The Pi Zero's CEC goes silent while HDMI
+  is powered down (measured 2026-12-05), so asleep the client lights HDMI
+  for a moment once a minute to ask the TV: CEC answers within 0.9 to 1.6 s,
+  and a TV in standby stays in standby (four tries on the test TV,
+  2026-12-12). A TV someone switches on is seen within about a minute; until
+  then it shows no signal. Before waking the TV for an event, the client
+  waits for CEC to answer again.
 - **Low power:** a Pi Zero has no deep sleep, and this HAT cannot switch it
   off and on again at a set time. On battery, with the TV off (CEC asked at
   most once a minute) and nothing woken by the Pi, HDMI is turned off (DPMS,

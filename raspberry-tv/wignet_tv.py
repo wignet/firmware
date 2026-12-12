@@ -662,7 +662,7 @@ def main(argv=None):
     # sleep a TV it woke itself, and leaves a TV someone switched on alone.
     power = TVPower(cec, before_wake=lambda seconds: monitor and monitor.keep_awake(seconds))
     if battery is not None:
-        monitor = tv_battery.BatteryMonitor(battery, tv_battery.Screen(hdmi=battery.ina is not None),
+        monitor = tv_battery.BatteryMonitor(battery, tv_battery.Screen(),
                                             power, cec, poll_now,
                                             mount=tv_battery.data_mount(state_dir))
     event_waker = EventWakeScheduler(power)

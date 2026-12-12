@@ -11,7 +11,9 @@ and charges; TV in standby, it runs on the cell.
   live).  Without the HAT the client reports `pwr=ext` as before, unless
   `WIGNET_UPS=cec` (or `on`) says a HAT is there whose INA219 cannot be
   reached (its SDA/SCL pogo pins not touching): CEC alone then tells USB from
-  battery, with no level, and HDMI stays on (CEC goes silent without it).
+  battery, with no level.  CEC goes silent while HDMI is off, so asleep the
+  client lights HDMI for a moment every CEC_PEEK seconds to ask the TV
+  (Screen.peek): a TV switched on is seen within about a minute.
 - **Reporting.**  `pwr=`, `bat=` (a rough LiPo curve), `mv=` and `chg=` go on
   every /schedule.  The server then answers the owner's battery cadence
   rather than the 10 s powered one (docs/power.md), and keeps the history.
@@ -57,6 +59,9 @@ CRITICAL_MV = 3450  # under load; the HAT's protection cuts lower
 TICK = 5            # seconds between two readings
 CEC_EVERY = 60      # seconds between two CEC power queries on battery
 CEC_SENSE = 10      # seconds between two CEC queries when CEC is the only sense
+CEC_PEEK = 60       # the same with HDMI off: each query lights HDMI for it
+PEEK_TIMEOUT = 5    # CEC answered 0.9 to 1.6 s after HDMI came back (2026-12-12)
+PEEK_RETRY = 0.2    # seconds between two queries while CEC is still silent
 AWAKE_GRACE = 30    # HDMI stays on this long after what woke it ends
 
 # A single-cell LiPo, millivolts to percent: the same rough curve as the
@@ -158,6 +163,7 @@ class Battery:
         self.streak = 0
         self.failing = False
         self.cec_at = None
+        self.peek = None        # with HDMI off: Screen.peek, which lights it for a query
 
     def sample(self):
         if self.ina is None:
@@ -187,10 +193,11 @@ class Battery:
         # a settled state, not a noisy current.  Asked every CEC_SENSE seconds
         # at most; in between, None keeps the last report.
         now = self.clock()
-        if self.cec_at is not None and now - self.cec_at < CEC_SENSE:
+        every = CEC_SENSE if self.peek is None else CEC_PEEK
+        if self.cec_at is not None and now - self.cec_at < every:
             return None
         self.cec_at = now
-        state = self.cec.power_status()
+        state = self.cec.power_status() if self.peek is None else self.peek(self.cec.power_status)
         if state is None:
             return None
         self.external, self.streak = state == "on", 0
@@ -236,15 +243,22 @@ class Screen:
     """HDMI off, a slow CPU, a dozing Wi-Fi radio and the ACT LED off, and
     back.  Best effort.
 
-    `hdmi=False` leaves HDMI on: on the Pi Zero (vc4), CEC goes silent while
-    HDMI is powered down (measured 2026-12-05, blank 1 and 4 alike), so when
-    CEC is the only sense HDMI must stay up to see the TV turn on."""
+    On the Pi Zero (vc4), CEC goes silent while HDMI is powered down
+    (measured 2026-12-05, blank 1 and 4 alike; sometimes only after a few
+    seconds, 2026-12-12).  `peek` lights HDMI for one CEC query: CEC then
+    answers within 1 to 2 s, and the TV in standby stays in standby
+    (four tries on the test TV, 2026-12-12).  `hdmi=False` never touches it."""
 
     def __init__(self, blank="/sys/class/graphics/fb0/blank",
                  governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", hdmi=True,
-                 wifi=wifi_power_save, led="/sys/class/leds/ACT"):
+                 wifi=wifi_power_save, led="/sys/class/leds/ACT", clock=time.monotonic,
+                 pause=time.sleep):
         self.wifi = wifi
         self.blank = Path(blank) if hdmi else None
+        self.clock = clock
+        self.pause = pause
+        self.lock = threading.RLock()   # peek and wake never interleave
+        self.dark = False
         self.governor = Path(governor)
         self.previous_governor = None
         self.led = Path(led)
@@ -260,8 +274,9 @@ class Screen:
 
     def sleep(self):
         # 4 = FB_BLANK_POWERDOWN: DPMS off, the HDMI output stops.
-        if self.blank:
-            self._write(self.blank, "4")
+        with self.lock:
+            if self.blank:
+                self.dark = self._write(self.blank, "4")
         self.wifi(True)
         self._led_off()
         try:
@@ -287,9 +302,37 @@ class Screen:
             self._write(self.led / "trigger", self.previous_trigger)
             self.previous_trigger = None
 
-    def wake(self):
-        if self.blank:
-            self._write(self.blank, "0")
+    def _lit(self, query):
+        """HDMI on (it was dark), then `query` until CEC answers."""
+        self._write(self.blank, "0")
+        start = self.clock()
+        state = query()
+        while state is None and self.clock() - start < PEEK_TIMEOUT:
+            self.pause(PEEK_RETRY)
+            state = query()
+        return state
+
+    def peek(self, query):
+        """`query` (the TV's CEC power status) with HDMI lit for it; HDMI goes
+        dark again unless the TV is on.  Plain `query()` when HDMI is not dark."""
+        with self.lock:
+            if not self.dark:
+                return query()
+            state = self._lit(query)
+            if state != "on":
+                self._write(self.blank, "4")
+            return state
+
+    def wake(self, ready=None):
+        """Everything back.  `ready` (a CEC query): when HDMI was dark, wait
+        until CEC answers again, so that a CEC command sent next is heard."""
+        with self.lock:
+            if self.blank:
+                if self.dark and ready is not None:
+                    self._lit(ready)
+                else:
+                    self._write(self.blank, "0")
+            self.dark = False
         self.wifi(False)
         if self.previous_governor:
             self._write(self.governor, self.previous_governor)
@@ -346,7 +389,8 @@ class BatteryMonitor:
             self.asleep = False
         if wake:
             LOG.info("HDMI back on for the TV")
-            self.screen.wake()
+            self.battery.peek = None
+            self.screen.wake(ready=self.cec.power_status)    # before the CEC wake
             self.poll_now.set()     # draw what is current: asleep, nothing was
 
     def tick(self):
@@ -373,6 +417,7 @@ class BatteryMonitor:
             self.asleep = False
         if wake:
             LOG.info("USB power back: HDMI on")
+            self.battery.peek = None
             self.screen.wake()
         if self.read_only and self._remount("rw"):
             self.read_only = False
@@ -395,8 +440,11 @@ class BatteryMonitor:
                 return
             self.asleep = True
         LOG.info("on battery, TV off: %s", "HDMI off, CPU and Wi-Fi powersave"
-                 if self.screen.blank else "CPU and Wi-Fi powersave (HDMI kept on for CEC)")
+                 if self.screen.blank else "CPU and Wi-Fi powersave (HDMI kept on)")
         self.screen.sleep()
+        if self.screen.blank:
+            # CEC is silent with HDMI off: each CEC reading now lights it.
+            self.battery.peek = self.screen.peek
 
     def _tv_is_on(self, now):
         # A TV someone watches keeps its picture even on battery.  Asked at
