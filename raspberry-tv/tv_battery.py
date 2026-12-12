@@ -11,17 +11,21 @@ and charges; TV in standby, it runs on the cell.
   live).  Without the HAT the client reports `pwr=ext` as before, unless
   `WIGNET_UPS=cec` (or `on`) says a HAT is there whose INA219 cannot be
   reached (its SDA/SCL pogo pins not touching): CEC alone then tells USB from
-  battery, with no level, and HDMI stays on (CEC goes silent without it).
+  battery, with no level.  CEC goes silent while HDMI is off, so asleep the
+  client lights HDMI for a moment every CEC_PEEK seconds to ask the TV
+  (Screen.peek): a TV switched on is seen within about a minute.
 - **Reporting.**  `pwr=`, `bat=` (a rough LiPo curve), `mv=` and `chg=` go on
   every /schedule.  The server then answers the owner's battery cadence
   rather than the 10 s powered one (docs/power.md), and keeps the history.
 - **Low power.**  A Pi Zero has no deep sleep, and this HAT cannot switch it
   off and on again at a set time (no RTC).  On battery, with the TV off and
   nothing to show, the client turns HDMI off (DPMS through fb0's `blank`),
-  slows the CPU (`powersave` governor) and lets the Wi-Fi radio doze; it polls
-  at the server's battery cadence.  Any wake of the TV (an event, a sound)
-  undoes all three first.  Awake, Wi-Fi power saving is off: it delays
-  packets, which a video stream shows.
+  slows the CPU (`powersave` governor), lets the Wi-Fi radio doze and turns
+  the ACT LED off.  Asleep, its polls say `slp=1`: the server's cadence then
+  follows the owner's battery interval and the next event alone, not the
+  slides, and the client draws nothing until an event or the TV wakes it.
+  Any wake of the TV (an event, a sound) undoes all of it first.  Awake,
+  Wi-Fi power saving is off: it delays packets, which a video stream shows.
 - **Critical level.**  Below `CRITICAL_MV` on battery, /data is synced and
   remounted read-only, so the cut that follows cannot damage it.  USB power
   coming back remounts it read-write.  The HAT's own protection then ends the
@@ -55,6 +59,9 @@ CRITICAL_MV = 3450  # under load; the HAT's protection cuts lower
 TICK = 5            # seconds between two readings
 CEC_EVERY = 60      # seconds between two CEC power queries on battery
 CEC_SENSE = 10      # seconds between two CEC queries when CEC is the only sense
+CEC_PEEK = 60       # the same with HDMI off: each query lights HDMI for it
+PEEK_TIMEOUT = 5    # CEC answered 0.9 to 1.6 s after HDMI came back (2026-12-12)
+PEEK_RETRY = 0.2    # seconds between two queries while CEC is still silent
 AWAKE_GRACE = 30    # HDMI stays on this long after what woke it ends
 
 # A single-cell LiPo, millivolts to percent: the same rough curve as the
@@ -156,6 +163,7 @@ class Battery:
         self.streak = 0
         self.failing = False
         self.cec_at = None
+        self.peek = None        # with HDMI off: Screen.peek, which lights it for a query
 
     def sample(self):
         if self.ina is None:
@@ -185,10 +193,11 @@ class Battery:
         # a settled state, not a noisy current.  Asked every CEC_SENSE seconds
         # at most; in between, None keeps the last report.
         now = self.clock()
-        if self.cec_at is not None and now - self.cec_at < CEC_SENSE:
+        every = CEC_SENSE if self.peek is None else CEC_PEEK
+        if self.cec_at is not None and now - self.cec_at < every:
             return None
         self.cec_at = now
-        state = self.cec.power_status()
+        state = self.cec.power_status() if self.peek is None else self.peek(self.cec.power_status)
         if state is None:
             return None
         self.external, self.streak = state == "on", 0
@@ -231,19 +240,29 @@ def wifi_power_save(on, runner=subprocess.run):
 
 
 class Screen:
-    """HDMI off, a slow CPU and a dozing Wi-Fi radio, and back.  Best effort.
+    """HDMI off, a slow CPU, a dozing Wi-Fi radio and the ACT LED off, and
+    back.  Best effort.
 
-    `hdmi=False` leaves HDMI on: on the Pi Zero (vc4), CEC goes silent while
-    HDMI is powered down (measured 2026-12-05, blank 1 and 4 alike), so when
-    CEC is the only sense HDMI must stay up to see the TV turn on."""
+    On the Pi Zero (vc4), CEC goes silent while HDMI is powered down
+    (measured 2026-12-05, blank 1 and 4 alike; sometimes only after a few
+    seconds, 2026-12-12).  `peek` lights HDMI for one CEC query: CEC then
+    answers within 1 to 2 s, and the TV in standby stays in standby
+    (four tries on the test TV, 2026-12-12).  `hdmi=False` never touches it."""
 
     def __init__(self, blank="/sys/class/graphics/fb0/blank",
                  governor="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", hdmi=True,
-                 wifi=wifi_power_save):
+                 wifi=wifi_power_save, led="/sys/class/leds/ACT", clock=time.monotonic,
+                 pause=time.sleep):
         self.wifi = wifi
         self.blank = Path(blank) if hdmi else None
+        self.clock = clock
+        self.pause = pause
+        self.lock = threading.RLock()   # peek and wake never interleave
+        self.dark = False
         self.governor = Path(governor)
         self.previous_governor = None
+        self.led = Path(led)
+        self.previous_trigger = None
 
     def _write(self, path, value):
         try:
@@ -255,9 +274,11 @@ class Screen:
 
     def sleep(self):
         # 4 = FB_BLANK_POWERDOWN: DPMS off, the HDMI output stops.
-        if self.blank:
-            self._write(self.blank, "4")
+        with self.lock:
+            if self.blank:
+                self.dark = self._write(self.blank, "4")
         self.wifi(True)
+        self._led_off()
         try:
             current = self.governor.read_text().strip()
         except OSError:
@@ -265,13 +286,58 @@ class Screen:
         if current != "powersave" and self._write(self.governor, "powersave"):
             self.previous_governor = current
 
-    def wake(self):
-        if self.blank:
-            self._write(self.blank, "0")
+    def _led_off(self):
+        # The trigger file lists them all, the active one in brackets.
+        try:
+            listed = (self.led / "trigger").read_text().split()
+        except OSError:
+            return      # no ACT LED here
+        active = next((t[1:-1] for t in listed if t.startswith("[")), None)
+        if active and active != "none" and self._write(self.led / "trigger", "none"):
+            self.previous_trigger = active
+        self._write(self.led / "brightness", "0")
+
+    def _led_on(self):
+        if self.previous_trigger:
+            self._write(self.led / "trigger", self.previous_trigger)
+            self.previous_trigger = None
+
+    def _lit(self, query):
+        """HDMI on (it was dark), then `query` until CEC answers."""
+        self._write(self.blank, "0")
+        start = self.clock()
+        state = query()
+        while state is None and self.clock() - start < PEEK_TIMEOUT:
+            self.pause(PEEK_RETRY)
+            state = query()
+        return state
+
+    def peek(self, query):
+        """`query` (the TV's CEC power status) with HDMI lit for it; HDMI goes
+        dark again unless the TV is on.  Plain `query()` when HDMI is not dark."""
+        with self.lock:
+            if not self.dark:
+                return query()
+            state = self._lit(query)
+            if state != "on":
+                self._write(self.blank, "4")
+            return state
+
+    def wake(self, ready=None):
+        """Everything back.  `ready` (a CEC query): when HDMI was dark, wait
+        until CEC answers again, so that a CEC command sent next is heard."""
+        with self.lock:
+            if self.blank:
+                if self.dark and ready is not None:
+                    self._lit(ready)
+                else:
+                    self._write(self.blank, "0")
+            self.dark = False
         self.wifi(False)
         if self.previous_governor:
             self._write(self.governor, self.previous_governor)
             self.previous_governor = None
+        self._led_on()
 
 
 def data_mount(state_dir):
@@ -306,10 +372,14 @@ class BatteryMonitor:
         self.stop = threading.Event()
 
     def query(self):
-        """This poll's power fields; plain `pwr=ext` before the first reading."""
+        """This poll's power fields; plain `pwr=ext` before the first reading.
+        `slp=1` while asleep: the server's cadence then skips slide changes."""
         with self.lock:
-            report = self.report
-        return report.query() if report is not None else {"pwr": "ext"}
+            report, asleep = self.report, self.asleep
+        fields = report.query() if report is not None else {"pwr": "ext"}
+        if asleep:
+            fields["slp"] = "1"
+        return fields
 
     def keep_awake(self, seconds):
         """HDMI on now and for `seconds` more: the TV is being woken."""
@@ -319,7 +389,9 @@ class BatteryMonitor:
             self.asleep = False
         if wake:
             LOG.info("HDMI back on for the TV")
-            self.screen.wake()
+            self.battery.peek = None
+            self.screen.wake(ready=self.cec.power_status)    # before the CEC wake
+            self.poll_now.set()     # draw what is current: asleep, nothing was
 
     def tick(self):
         report = self.battery.sample()
@@ -345,6 +417,7 @@ class BatteryMonitor:
             self.asleep = False
         if wake:
             LOG.info("USB power back: HDMI on")
+            self.battery.peek = None
             self.screen.wake()
         if self.read_only and self._remount("rw"):
             self.read_only = False
@@ -367,8 +440,11 @@ class BatteryMonitor:
                 return
             self.asleep = True
         LOG.info("on battery, TV off: %s", "HDMI off, CPU and Wi-Fi powersave"
-                 if self.screen.blank else "CPU and Wi-Fi powersave (HDMI kept on for CEC)")
+                 if self.screen.blank else "CPU and Wi-Fi powersave (HDMI kept on)")
         self.screen.sleep()
+        if self.screen.blank:
+            # CEC is silent with HDMI off: each CEC reading now lights it.
+            self.battery.peek = self.screen.peek
 
     def _tv_is_on(self, now):
         # A TV someone watches keeps its picture even on battery.  Asked at

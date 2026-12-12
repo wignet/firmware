@@ -605,16 +605,20 @@ def poll_once(settings, display, etag, state_dir, first_frame=False,
         data, received_etag, unchanged, wake_event = get_image(
             settings, None if first_frame else etag,
             **({} if video is None else {"on_video": wanted.append}))
-        if data is not None:
+        # On battery with the TV off nobody watches: the page is not drawn
+        # (nor its etag kept, so the next poll awake fetches it again),
+        # unless it carries an event that wakes the TV.
+        asleep = battery is not None and battery.asleep and wake_event is None
+        if data is not None and not asleep:
             display.page(data)
             etag = received_etag
             save_etag(state_dir, etag)
-        elif not unchanged:
+        elif data is None and not unchanged:
             raise ValueError("empty image response")
         if event_waker is not None:
             event_waker.update(wake_event)
         # After the page: the video plays over it, and ends back on it.
-        if video is not None and wanted:
+        if video is not None and wanted and not asleep:
             video.update(wanted[-1])
     except (HTTPError, URLError, ValueError, OSError) as exc:  # OSError: undecodable PNG
         print(f"image unavailable ({exc}); keeping the current page", file=sys.stderr)
@@ -658,7 +662,7 @@ def main(argv=None):
     # sleep a TV it woke itself, and leaves a TV someone switched on alone.
     power = TVPower(cec, before_wake=lambda seconds: monitor and monitor.keep_awake(seconds))
     if battery is not None:
-        monitor = tv_battery.BatteryMonitor(battery, tv_battery.Screen(hdmi=battery.ina is not None),
+        monitor = tv_battery.BatteryMonitor(battery, tv_battery.Screen(),
                                             power, cec, poll_now,
                                             mount=tv_battery.data_mount(state_dir))
     event_waker = EventWakeScheduler(power)
