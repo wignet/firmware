@@ -89,16 +89,17 @@
 #define WIGNET_IMU_SCREEN_Y_SIGN 1
 #define WIGNET_IMU_SCREEN_Z_SIGN -1
 #define WIGNET_HAS_AUDIO 1
-// The ES8311 speaker codec, I2S pins and the amplifier's enable from
-// Waveshare's ESP32-S3-Touch-LCD-1.85C demos (03_audio_out_no_tf,
-// Audio_Driver): not the 1.85 wiki's PCM5101 pins.
+// The board is the ESP32-S3-Touch-LCD-1.85B (panel reset on GPIO3, ES8311
+// and ES7210): pins as in xiaozhi-esp32's waveshare/esp32-s3-touch-lcd-1.85b
+// config.h, not the 1.85 wiki's PCM5101 ones. The amplifier's enable is
+// GPIO9, not the 1.85C's GPIO15: heard on the bench 2027-01-01.
 #define WIGNET_I2S_MCLK 2
 #define WIGNET_I2S_BCLK 48
 #define WIGNET_I2S_LRCK 38
 #define WIGNET_I2S_DOUT 47
-#define WIGNET_AUDIO_PA 15
-// BOOT (GPIO0) only: the wider button moves no GPIO (the battery's switch),
-// and GPIO5, the default PWR below, is the backlight here.
+#define WIGNET_AUDIO_PA 9
+// BOOT (GPIO0, the wider button) only: PWR, the small one, moves no GPIO
+// (the battery's switch), and GPIO5, the default PWR below, is the backlight.
 #define WIGNET_BUTTON_KEY -1
 #define WIGNET_BUTTON_PWR -1
 
