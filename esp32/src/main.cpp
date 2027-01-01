@@ -1706,7 +1706,10 @@ static constexpr int LCD_MARGIN = 16;
 // at the side margin, is lifted until the corner's arc leaves it on the
 // screen. 8 px for the AMOLED's 60 px; 0 on a square panel.
 static int lcdCornerLift() {
-#if defined(WIGNET_CORNER_RADIUS)
+#if defined(WIGNET_ROUND_PANEL)
+  // A disc: the footer sits where the chord is wide enough for small print.
+  return 32;
+#elif defined(WIGNET_CORNER_RADIUS)
   int up = 12;
   // The largest radius that leaves (x, y) from a corner on the screen.
   while (LCD_MARGIN + up + sqrtf(2.0f * LCD_MARGIN * up) < WIGNET_CORNER_RADIUS) ++up;
@@ -1716,38 +1719,67 @@ static int lcdCornerLift() {
 #endif
 }
 
-// One line at baseline y.
+// The room a line has between y - rise and y + drop: the page less its
+// margins, or on a round panel (WIGNET_ROUND_PANEL) the chord of the disc at
+// the line's farthest edge from the centre.
+static int lcdRoom(LcdFrame &gfx, int y, int rise, int drop) {
+#if defined(WIGNET_ROUND_PANEL)
+  const float radius = min(gfx.width(), gfx.height()) / 2.0f;
+  const float far = max(fabsf(y - rise - gfx.height() / 2.0f), fabsf(y + drop - gfx.height() / 2.0f));
+  if (far >= radius) return 0;
+  return static_cast<int>(2.0f * sqrtf(radius * radius - far * far)) - 2 * 4;
+#else
+  (void)y; (void)rise; (void)drop;
+  return gfx.width() - 2 * LCD_MARGIN;
+#endif
+}
+
+// One line at baseline y: flush left, or centred on a round panel (whose
+// left edge is not the page's).
 static void lcdLine(LcdFrame &gfx, const GFXfont *font, uint16_t color, int y,
                     const String &text, int size = 1) {
   gfx.setFont(font);
   gfx.setTextSize(size);
   gfx.setTextColor(color);
+#if defined(WIGNET_ROUND_PANEL)
+  int16_t bx, by;
+  uint16_t bw, bh;
+  gfx.getTextBounds(text, 0, 0, &bx, &by, &bw, &bh);
+  gfx.setCursor((gfx.width() - static_cast<int>(bw)) / 2 - bx, y);
+#else
   gfx.setCursor(LCD_MARGIN, y);
+#endif
   gfx.print(text);
 }
 
 // Org_01's 5 px, doubled on a page of 360 px or more a side (the AMOLED's
 // 448x368, at 78 um a pixel), unless that line would not fit across.
-static int lcdSmallSize(LcdFrame &gfx, const String &text) {
+static int lcdSmallSize(LcdFrame &gfx, const String &text, int y) {
   if (min(gfx.width(), gfx.height()) < 360) return 1;
   int16_t bx, by;
   uint16_t bw, bh;
   gfx.setFont(&Org_01);
   gfx.setTextSize(2);
   gfx.getTextBounds(text, 0, 0, &bx, &by, &bw, &bh);
-  return bx + bw <= gfx.width() - 2 * LCD_MARGIN ? 2 : 1;
+  return bx + bw <= lcdRoom(gfx, y, 10, 2) ? 2 : 1;
 }
 
 // Small print grows up from its baseline: a footer keeps its place.
 static void lcdSmall(LcdFrame &gfx, int y, const String &text) {
-  lcdLine(gfx, &Org_01, LCD_SMALL, y, text, lcdSmallSize(gfx, text));
+  lcdLine(gfx, &Org_01, LCD_SMALL, y, text, lcdSmallSize(gfx, text, y));
 }
 
 // The header: its top stays 23 px from the edge whatever its size, clear of
 // a 60 px corner (lcdCornerLift).
 static void lcdHeader(LcdFrame &gfx, const String &text) {
-  const int size = lcdSmallSize(gfx, text);
-  lcdLine(gfx, &Org_01, LCD_SMALL, 28 + 5 * (size - 1), text, size);
+#if defined(WIGNET_ROUND_PANEL)
+  // Lower, where the disc is wide enough for the title.
+  const int y = 58;
+#else
+  const int y = 28;
+#endif
+  const int size = lcdSmallSize(gfx, text, y);
+  lcdLine(gfx, &Org_01, LCD_SMALL, y + 5 * (size - 1), text, size);
 }
 
 static String lcdApName, lcdMac, lcdIp;
@@ -1794,7 +1826,7 @@ static void lcdProvisioningScreen(const String &apName) {
   gfx.setFont(&FreeSans12pt7b);
   gfx.setTextSize(1);
   gfx.getTextBounds("Connect to the Wi-Fi network", 0, 0, &bx, &by, &bw, &bh);
-  const bool wide = bx + bw <= gfx.width() - 2 * LCD_MARGIN;
+  const bool wide = bx + bw <= lcdRoom(gfx, middle + 178, 20, 6);
   gfx.fillScreen(LCD_BACKGROUND);
   lcdHeader(gfx, "WIGNET  WI-FI SETUP");
   if (wide) {
@@ -1852,17 +1884,26 @@ static void lcdWelcomeScreen() {
   gfx.fillScreen(LCD_BACKGROUND);
   lcdHeader(gfx, "WIGNET  WELCOME");
   // Between the header and the two lines at the bottom.
+#if defined(WIGNET_ROUND_PANEL)
+  const int top = 64, bottom = gfx.height() - 58 - lcdCornerLift() + 10;
+#else
   const int top = 40, bottom = gfx.height() - 58 - lcdCornerLift();
+#endif
   const int span = lcdWelcomeSize + 2 * LCD_QR_QUIET;
   const int module = lcdWelcomeSize ? max(1, min((gfx.width() - 2 * LCD_MARGIN) / span, (bottom - top) / span)) : 0;
   if (module) {
     const int side = span * module;
     const int y0 = top + (bottom - top - side) / 2;
-    gfx.fillRect(LCD_MARGIN, y0, side, side, LCD_TEXT);
+#if defined(WIGNET_ROUND_PANEL)
+    const int x0 = (gfx.width() - side) / 2;
+#else
+    const int x0 = LCD_MARGIN;
+#endif
+    gfx.fillRect(x0, y0, side, side, LCD_TEXT);
     for (int y = 0; y < lcdWelcomeSize; ++y)
       for (int x = 0; x < lcdWelcomeSize; ++x)
         if (lcdQrDark(x, y))
-          gfx.fillRect(LCD_MARGIN + (LCD_QR_QUIET + x) * module, y0 + (LCD_QR_QUIET + y) * module, module,
+          gfx.fillRect(x0 + (LCD_QR_QUIET + x) * module, y0 + (LCD_QR_QUIET + y) * module, module,
                        module, LCD_BACKGROUND);
   }
   lcdLine(gfx, &FreeSans12pt7b, LCD_TEXT, gfx.height() - 30 - lcdCornerLift(), "Scan to set it up");
