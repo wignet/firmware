@@ -98,6 +98,10 @@
 #define WIGNET_I2S_LRCK 38
 #define WIGNET_I2S_DOUT 47
 #define WIGNET_AUDIO_PA 9
+// The ES7210's microphones: data in on GPIO39, the speaker's clocks
+// (mic_hal.cpp, bench `rec` only so far).
+#define WIGNET_HAS_MIC 1
+#define WIGNET_I2S_DIN 39
 // BOOT (GPIO0, the wider button) only: PWR, the small one, moves no GPIO
 // (the battery's switch), and GPIO5, the default PWR below, is the backlight.
 #define WIGNET_BUTTON_KEY -1
