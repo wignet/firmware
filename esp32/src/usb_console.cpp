@@ -4,6 +4,10 @@
 
 #include <Arduino.h>
 #include "power_hal.h"
+#if defined(WIGNET_HAS_MIC)
+#include "mic_hal.h"
+#include <mbedtls/base64.h>
+#endif
 #include "paced_player.h"
 #if defined(WIGNET_BENCH_AUDIO)
 #include "alarm_clock_hal.h"
@@ -383,6 +387,50 @@ void sleepNow(const String &args) {
 }
 #endif
 
+#if defined(WIGNET_HAS_MIC)
+// rec [secs]: a capture from the microphones, then its levels and the raw
+// frames (16-bit, little-endian, MicHAL::CHANNELS a frame) in base64 lines
+// for record_mic.py.
+void rec(const String &args) {
+  const uint32_t seconds = args.isEmpty() ? 5 : static_cast<uint32_t>(args.toInt());
+  Serial.printf("[bench] recording %lu s at %lu Hz\n", static_cast<unsigned long>(seconds),
+                static_cast<unsigned long>(MicHAL::SAMPLE_RATE));
+  int16_t *frames = nullptr;
+  size_t count = 0;
+  if (!MicHAL::record(seconds, &frames, &count)) {
+    Serial.println("[bench] error recording failed");
+    return;
+  }
+  for (int ch = 0; ch < MicHAL::CHANNELS; ch++) {
+    double sum = 0, sq = 0;
+    int peak = 0;
+    for (size_t i = 0; i < count; i++) {
+      const int v = frames[i * MicHAL::CHANNELS + ch];
+      sum += v;
+      sq += static_cast<double>(v) * v;
+      peak = max(peak, abs(v));
+    }
+    const double mean = sum / count;
+    Serial.printf("[bench] mic%d: dc %.0f, rms %.0f, peak %d\n", ch + 1, mean,
+                  sqrt(sq / count - mean * mean), peak);
+  }
+  const uint8_t *bytes = reinterpret_cast<const uint8_t *>(frames);
+  const size_t length = count * MicHAL::CHANNELS * sizeof(int16_t);
+  Serial.printf("[rec] begin %u %lu %d\n", static_cast<unsigned>(length),
+                static_cast<unsigned long>(MicHAL::SAMPLE_RATE), MicHAL::CHANNELS);
+  unsigned char line[4200];
+  for (size_t at = 0; at < length; at += 3000) {
+    size_t written = 0;
+    mbedtls_base64_encode(line, sizeof(line), &written, bytes + at, min(static_cast<size_t>(3000), length - at));
+    Serial.printf("[rec] %u ", static_cast<unsigned>(at)); // the offset: a log line may cut one
+    Serial.write(line, written);
+    Serial.print('\n');
+  }
+  Serial.println("[rec] end");
+  free(frames);
+}
+#endif
+
 // show_image.py reads the formats from the first line to pick its profile.
 void help() {
 #if defined(WIGNET_DISPLAY_RGB)
@@ -408,6 +456,9 @@ void help() {
 #endif
   Serial.println("[bench]   resume              let the platform refresh the panel again");
   Serial.println("[bench]   power               power source and battery, as /schedule reports them");
+#if defined(WIGNET_HAS_MIC)
+  Serial.println("[bench]   rec [secs]          record the microphones (5 s), for record_mic.py");
+#endif
 #if defined(WIGNET_PACED_PLAYER)
   Serial.println("[bench]   flash               LittleFS: size, use, room for scene pages (pf=), files");
 #endif
@@ -461,6 +512,10 @@ void handle(String text) {
 #endif
   } else if (command == "power") {
     PowerHAL::describe(Serial);
+#if defined(WIGNET_HAS_MIC)
+  } else if (command == "rec") {
+    rec(args);
+#endif
 #if defined(WIGNET_PACED_PLAYER)
   } else if (command == "flash") {
     PacedPlayer::describeFlash(Serial);
