@@ -21,7 +21,7 @@
 #include "paced_player.h"
 
 #if defined(TARGET_WAVESHARE_PHOTOPAINTER_73E6) || defined(WIGNET_BATTERY_ADC_PIN) || \
-    defined(WIGNET_POWER_AXP2101)
+    defined(WIGNET_POWER_AXP2101) || defined(WIGNET_POWER_BQ27220)
 #include "power_hal.h"
 #endif
 #if defined(WIGNET_OTA_CLIENT)
@@ -748,7 +748,7 @@ int fetchSchedule() {
   // (audio_hal.cpp setSceneVolume, startCue loop).
   url += "%2Cscene_volume1";
 #endif
-#if defined(WIGNET_POWER_AXP2101) || defined(WIGNET_BATTERY_ADC_PIN)
+#if defined(WIGNET_POWER_AXP2101) || defined(WIGNET_POWER_BQ27220) || defined(WIGNET_BATTERY_ADC_PIN)
   // scene_battery1: battery.percent, .charging, .plugged, .known in a
   // scene's expressions (PowerHAL::read, scene_player.cpp tickScene).
   url += "%2Cscene_battery1";
@@ -770,7 +770,7 @@ int fetchSchedule() {
 #if defined(WIGNET_CORNER_RADIUS)
   url += "&cr=" + String(WIGNET_CORNER_RADIUS);
 #endif
-#if defined(WIGNET_BATTERY_ADC_PIN) || defined(WIGNET_POWER_AXP2101)
+#if defined(WIGNET_BATTERY_ADC_PIN) || defined(WIGNET_POWER_AXP2101) || defined(WIGNET_POWER_BQ27220)
   // pwr=ext and, with a battery fitted, its level (power_hal.cpp).
   url += PowerHAL::queryParams();
 #elif defined(WIGNET_ALWAYS_POWERED)
@@ -2435,7 +2435,7 @@ void setup() {
 #if defined(TARGET_WAVESHARE_PHOTOPAINTER_73E6)
   UsbAwakeHAL::begin();
   PowerHAL::begin(); // after AlarmClockHAL::begin() has started I2C
-#elif defined(WIGNET_BATTERY_ADC_PIN) || defined(WIGNET_POWER_AXP2101)
+#elif defined(WIGNET_BATTERY_ADC_PIN) || defined(WIGNET_POWER_AXP2101) || defined(WIGNET_POWER_BQ27220)
   PowerHAL::begin(); // the battery ADC and charge pin, or the AXP2101
 #endif
 #if defined(WIGNET_HAS_AUDIO)

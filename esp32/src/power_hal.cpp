@@ -3,6 +3,28 @@
 #include "power_hal.h"
 #include "board.h"
 
+#if defined(WIGNET_BATTERY_ADC_PIN) || defined(WIGNET_POWER_BQ27220)
+namespace {
+// A single-cell LiPo at rest, millivolts to percent. Rough, and only a
+// level for the owner: the server keeps the millivolts for the drain.
+constexpr int CURVE[][2] = {{4150, 100}, {4050, 90}, {3970, 80}, {3900, 70}, {3840, 60},
+                            {3790, 50}, {3750, 40}, {3720, 30}, {3690, 20}, {3610, 10},
+                            {3400, 0}};
+
+int percentFor(int mv) {
+  if (mv >= CURVE[0][0]) return 100;
+  constexpr int n = sizeof(CURVE) / sizeof(CURVE[0]);
+  for (int i = 1; i < n; i++) {
+    if (mv >= CURVE[i][0]) {
+      const int span = CURVE[i - 1][0] - CURVE[i][0];
+      return CURVE[i][1] + (mv - CURVE[i][0]) * (CURVE[i - 1][1] - CURVE[i][1]) / span;
+    }
+  }
+  return 0;
+}
+} // namespace
+#endif
+
 #if defined(WIGNET_POWER_AXP2101)
 
 #include <Wire.h>
@@ -121,6 +143,88 @@ void describe(Print &out) {
 
 } // namespace PowerHAL
 
+#elif defined(WIGNET_POWER_BQ27220)
+
+// A TI BQ27220 fuel gauge at 0x55 on the main I2C bus (the round 1.85B,
+// docs/lcd_185.md). Its own state of charge is not used: out of the box it
+// assumes a 3000 mAh cell it has not learnt, and read 9 % at 3918 mV
+// (2027-01-01). The level comes from the voltage, as on the other LCD boards;
+// charging from the current's sign; external power from the gauge's
+// discharge flag (BatteryStatus bit 0, set only while the cell feeds the
+// board) or a USB host. Reported only: the board stays awake
+// (WIGNET_ALWAYS_POWERED, stays_awake1).
+#include <Wire.h>
+
+namespace {
+
+constexpr uint8_t GAUGE_ADDRESS = 0x55;
+constexpr uint8_t GAUGE_VOLTAGE = 0x08;        // mV
+constexpr uint8_t GAUGE_BATTERY_STATUS = 0x0A; // bit 0 DSG
+constexpr uint8_t GAUGE_CURRENT = 0x0C;        // mA, signed, > 0 charging
+constexpr uint8_t GAUGE_SOC = 0x2C;            // %, its own (not used)
+constexpr int CHARGING_MA = 10;
+
+bool readWord(uint8_t reg, int &value) {
+  Wire.beginTransmission(GAUGE_ADDRESS);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(GAUGE_ADDRESS, static_cast<uint8_t>(2)) != 2) return false;
+  value = Wire.read();
+  value |= Wire.read() << 8;
+  return true;
+}
+
+} // namespace
+
+namespace PowerHAL {
+
+void begin() {}
+
+bool available() { return true; }
+
+Report read() {
+  Report report;
+#if ARDUINO_USB_MODE
+  report.external = Serial.isPlugged(); // as UsbAwakeHAL::hostConnected()
+#endif
+  int mv = 0, status = 0, current = 0;
+  if (!readWord(GAUGE_VOLTAGE, mv) || !readWord(GAUGE_BATTERY_STATUS, status) ||
+      !readWord(GAUGE_CURRENT, current)) {
+    return report;
+  }
+  report.valid = true;
+  const int ma = static_cast<int16_t>(current);
+  report.external = report.external || (status & 0x0001) == 0;
+  // Outside a cell's range: no battery fitted.
+  if (mv >= 3000 && mv <= 4400) {
+    report.batteryMv = mv;
+    report.batteryPercent = percentFor(mv);
+    report.charging = ma > CHARGING_MA ? 1 : 0;
+  }
+  return report;
+}
+
+String queryParams() {
+  const Report report = read();
+  if (!report.valid) return "&pwr=ext"; // the gauge did not answer: plugged in, as before
+  String out = report.external ? "&pwr=ext" : "&pwr=bat";
+  if (report.batteryPercent >= 0) out += "&bat=" + String(report.batteryPercent);
+  if (report.batteryMv >= 0) out += "&mv=" + String(report.batteryMv);
+  if (report.charging >= 0) out += report.charging ? "&chg=1" : "&chg=0";
+  return out;
+}
+
+void describe(Print &out) {
+  int mv = -1, status = -1, current = 0, soc = -1;
+  const bool ok = readWord(GAUGE_VOLTAGE, mv) && readWord(GAUGE_BATTERY_STATUS, status) &&
+                  readWord(GAUGE_CURRENT, current) && readWord(GAUGE_SOC, soc);
+  out.printf("[bench] BQ27220 %s: %d mV, %d mA, status %04X (DSG %d), its SOC %d%% -> %s\n",
+             ok ? "ok" : "no answer", mv, static_cast<int16_t>(current), status, status & 1, soc,
+             queryParams().c_str());
+}
+
+} // namespace PowerHAL
+
 #elif defined(WIGNET_BATTERY_ADC_PIN)
 
 // An LCD board's battery: its voltage through a divider on an ADC pin, and
@@ -139,29 +243,12 @@ namespace {
 #endif
 constexpr int SAMPLES = 16;
 
-// A single-cell LiPo at rest, millivolts to percent. Rough, and only a
-// level for the owner: the server keeps the millivolts for the drain.
-constexpr int CURVE[][2] = {{4150, 100}, {4050, 90}, {3970, 80}, {3900, 70}, {3840, 60},
-                            {3790, 50}, {3750, 40}, {3720, 30}, {3690, 20}, {3610, 10},
-                            {3400, 0}};
-
 int batteryMv() {
   uint32_t sum = 0;
   for (int i = 0; i < SAMPLES; i++) sum += analogReadMilliVolts(WIGNET_BATTERY_ADC_PIN);
   return static_cast<int>(sum / SAMPLES) * WIGNET_BATTERY_DIVIDER;
 }
 
-int percentFor(int mv) {
-  if (mv >= CURVE[0][0]) return 100;
-  constexpr int n = sizeof(CURVE) / sizeof(CURVE[0]);
-  for (int i = 1; i < n; i++) {
-    if (mv >= CURVE[i][0]) {
-      const int span = CURVE[i - 1][0] - CURVE[i][0];
-      return CURVE[i][1] + (mv - CURVE[i][0]) * (CURVE[i - 1][1] - CURVE[i][1]) / span;
-    }
-  }
-  return 0;
-}
 
 } // namespace
 

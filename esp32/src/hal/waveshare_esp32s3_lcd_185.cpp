@@ -6,29 +6,27 @@
  * is; the round glass hides its corners. A square board takes the
  * accelerometer's turn (setTurn), as the 1.54" does.
  *
- * Display pins from Waveshare's demos (waveshareteam/ESP32-S3-Touch-LCD-1.85
- * and -1.85C, read 2026-12-31); the rest measured on the bench, 2026-12-31 to
- * 2027-01-01, on a board with MAC cc:68:c7:90:14:f4, which follows neither
- * demo exactly:
- * - the panel's reset is GPIO3. Both demos put it on EXIO2 of a TCA9554 at
- *   0x20, and nothing answers there. Without a hardware reset the panel keeps
- *   the state it was left in: black after a power cut, whatever the init.
+ * The board is the ESP32-S3-Touch-LCD-1.85B, which Waveshare's wiki does not
+ * document; its pins match xiaozhi-esp32's
+ * main/boards/waveshare/esp32-s3-touch-lcd-1.85b/config.h. Measured on the
+ * bench, 2026-12-31 to 2027-01-01, on a board with MAC cc:68:c7:90:14:f4:
+ * - the panel's reset is GPIO3 (the 1.85 and 1.85C demos put it on EXIO2 of
+ *   a TCA9554 at 0x20; nothing answers there). Without a hardware reset the
+ *   panel keeps the state it was left in: black after a power cut.
  * - the panel needs the demo's init sequence (st77916_vendor_init.h, the
  *   variant whose register 0x04 reads 00 02 7F 7F); Arduino_GFX's own leaves
  *   white stripes on black.
  * - the backlight is GPIO5, high = on.
- * - on I2C (SDA 11, SCL 10) answer 0x18 (ES8311, reg 0 = 1F after power-up),
- *   0x40 (ES7210, reg 0 = 32), 0x51 (PCF85063), 0x55 (not identified),
- *   0x6B (QMI8658) and 0x7E (not identified, refuses reads): the codecs of
- *   the 1.85C, not the 1.85's PCM5101. No touch controller was seen at 0x15.
+ * - on I2C (SDA 11, SCL 10) answer 0x18 (ES8311), 0x40 (ES7210), 0x51
+ *   (PCF85063), 0x55 (BQ27220 fuel gauge, power_hal.cpp), 0x6B (QMI8658), 0x7E (not identified,
+ *   refuses reads), and the CST816 touch at 0x15 only while a finger is down
+ *   (it sleeps between touches, so a scan misses it). Its reset is GPIO1.
+ * - buttons: BOOT (the wider one) is GPIO0, low when pressed. PWR (the small
+ *   one) moves no GPIO: the battery's switch, left to the hardware.
  *
- * - buttons: BOOT is GPIO0 (low when pressed). The wider button moves no
- *   free GPIO, short or long press: the battery's switch, left to the
- *   hardware.
- *
- * Bring-up state: the screen, the QMI8658 and the ES8311 (board.h). Touch,
- * RTC and power are not wired yet; the 1.85 wiki's touch bus (SDA 1, SCL 3) cannot be right here,
- * GPIO3 being the panel's reset.
+ * Besides the screen: scenes (lendPanel, pushRegion) and the touch (touchAt,
+ * touch1). The QMI8658 and the ES8311 are in board.h, the gauge in power_hal.cpp;
+ * the RTC is not wired yet.
  */
 
 #define ENABLE_GxEPD2_GFX 1
@@ -39,6 +37,7 @@
 #include <GxEPD2_BW.h>
 #include <GxEPD2_EPD.h>
 #include <esp_heap_caps.h>
+#include <Wire.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -50,6 +49,8 @@
 #define LCD_SCLK 40
 #define LCD_CS 21
 #define LCD_BL 5
+#define TOUCH_ADDRESS 0x15 // CST816, on the main bus (SDA 11, SCL 10)
+#define TOUCH_RST 1
 #define LCD_RST 3 // measured on this board, not the demo's EXIO2 (see above)
 static constexpr int PANEL_W = 360, PANEL_H = 360;
 static constexpr int FRAME_W = 360, FRAME_H = 360;
@@ -325,6 +326,15 @@ void init() {
     return;
   }
   Serial.println("[HAL] LCD 1.85 initialized.");
+#if defined(WIGNET_HAS_TOUCH)
+  // The CST816's reset, as xiaozhi-esp32's 1.85B config. It then sleeps
+  // between touches and answers only while a finger is down.
+  pinMode(TOUCH_RST, OUTPUT);
+  digitalWrite(TOUCH_RST, LOW);
+  delay(10);
+  digitalWrite(TOUCH_RST, HIGH);
+  delay(60);
+#endif
 }
 
 // Plugged in for now: nothing to put to sleep.
@@ -400,6 +410,38 @@ void pushRegion(const uint16_t *pixels, int x, int y, int w, int h, int pageTurn
     brightnessOn = true;
   }
   xSemaphoreGiveRecursive(panelLock);
+}
+#endif
+
+#if defined(WIGNET_HAS_TOUCH)
+// CST816: from register 0x02, the number of fingers, then x and y on 12 bits
+// each (high nibble first), in the panel's coordinates. Asleep between
+// touches it does not answer: no finger.
+bool touchAt(int &x, int &y, int pageTurn) {
+  // An address probe first: asleep, the chip refuses it quietly, where the
+  // core logs an error for every refused read (50 a second from the scene
+  // player's poll, seen 2027-01-01).
+  Wire.beginTransmission(TOUCH_ADDRESS);
+  if (Wire.endTransmission(true) != 0) return false;
+  Wire.beginTransmission(TOUCH_ADDRESS);
+  Wire.write(0x02);
+  if (Wire.endTransmission(false) != 0) return false;
+  uint8_t data[5];
+  if (Wire.requestFrom(TOUCH_ADDRESS, 5) != 5) return false;
+  for (uint8_t &byte : data) byte = Wire.read();
+  if ((data[0] & 0x0F) == 0) return false;
+  const int px = ((data[1] & 0x0F) << 8) | data[2];
+  const int py = ((data[3] & 0x0F) << 8) | data[4];
+  if (px >= PANEL_W || py >= PANEL_H) {
+    Serial.printf("[Touch] Off the panel: %d,%d\n", px, py);
+    return false;
+  }
+  // Back from the panel to the page, the way pushRegion() goes forward.
+  pageTurn = ((pageTurn % 360) + 360) % 360;
+  const bool sidewaysPage = pageTurn == 90 || pageTurn == 270;
+  const int sw = sidewaysPage ? FRAME_H : FRAME_W, sh = sidewaysPage ? FRAME_W : FRAME_H;
+  panelToUpright(px, py, (MOUNT_TURN + currentTurn + pageTurn) % 360, sw, sh, x, y);
+  return true;
 }
 #endif
 
